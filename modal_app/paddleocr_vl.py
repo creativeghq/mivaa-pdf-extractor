@@ -21,13 +21,49 @@ MAX_CONTAINERS = int(os.environ.get("PADDLEOCR_MAX_CONTAINERS", "8"))        # a
 # leaves a slot so a /health probe never waits a full parse behind in-flight work.
 MAX_CONCURRENT = int(os.environ.get("PADDLEOCR_MAX_CONCURRENT", "2"))
 PADDLE_VERSION = os.environ.get("PADDLEOCR_PADDLE_VERSION", "3.2.1")
+# Below paddlex's own 4096 on purpose: a larger cap let page 33 loop. Long tables are repaired
+# downstream (band re-run, then the Claude table reader), not by a bigger cap.
 PARSE_MAX_NEW_TOKENS = int(os.environ.get("PADDLEOCR_MAX_NEW_TOKENS", "2048"))
+# Both default to False in paddlex's PaddleOCR-VL-1.6.yaml: a chart region came back EMPTY, and a photo
+# block is never sent to the VLM, so a product name printed across a photo was read by nothing.
+USE_CHART_RECOGNITION = os.environ.get("PADDLEOCR_CHART_RECOGNITION", "1") != "0"
+USE_OCR_FOR_IMAGE_BLOCK = os.environ.get("PADDLEOCR_OCR_IMAGE_BLOCKS", "1") != "0"
+SCORE_MATCH_IOU = 0.5
 CAP_SUSPECT_CHARS_PER_TOKEN = 2.7
 CAP_SUSPECT_SHARE = 0.9
 
 
 def truncation_suspected(content, cap=PARSE_MAX_NEW_TOKENS):
     return len(content or "") >= cap * CAP_SUSPECT_CHARS_PER_TOKEN * CAP_SUSPECT_SHARE
+
+
+def _iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def detector_score(bbox, label, det_boxes):
+    """(score, source) for one parsed block from the PP-DocLayoutV3 boxes it came from.
+
+    `parsing_res_list` carries no score; `layout_det_res.boxes` does. A block that merge_blocks
+    built from several boxes takes the LOWEST of them, so a merge never reads surer than its parts.
+    None means unmatched, never a default.
+    """
+    same = [d for d in det_boxes if str(d.get("label")) == label and d.get("score") is not None]
+    best = max(same, key=lambda d: _iou(bbox, d["coordinate"]), default=None)
+    if best is not None and _iou(bbox, best["coordinate"]) >= SCORE_MATCH_IOU:
+        return float(best["score"]), "detector"
+    inside = [
+        d for d in same
+        if bbox[0] <= (d["coordinate"][0] + d["coordinate"][2]) / 2 <= bbox[2]
+        and bbox[1] <= (d["coordinate"][1] + d["coordinate"][3]) / 2 <= bbox[3]
+    ]
+    if inside:
+        return min(float(d["score"]) for d in inside), "detector_merged"
+    return None, None
 
 
 # The `paddleocr` package version, PINNED. This used to be unpinned, which meant
@@ -37,6 +73,9 @@ def truncation_suspected(content, cap=PARSE_MAX_NEW_TOKENS):
 # "which version is in production?". Every other dependency in this image was
 # already pinned; the model was the one that floated.
 PADDLEOCR_VERSION = os.environ.get("PADDLEOCR_PKG_VERSION", "3.6.0")
+# paddleocr 3.6.0 requires `paddlex>=3.6.0,<3.7.0`, and the pipeline itself lives in paddlex, so the
+# model code still floated with the paddleocr pin in place.
+PADDLEX_VERSION = os.environ.get("PADDLEOCR_PADDLEX_VERSION", "3.6.1")
 
 # The PaddleOCR-VL model generation, stated EXPLICITLY rather than inherited from
 # the package default. Accepted: "v1" | "v1.5" | "v1.6". v1.6 scores 96.33 on
@@ -47,6 +86,15 @@ PIPELINE_VERSION = os.environ.get("PADDLEOCR_PIPELINE_VERSION", "v1.6")
 
 # Build: CUDA devel base + standalone Python, paddlepaddle-gpu from Paddle's cu126
 # index, then paddleocr[doc-parser] (the PaddleOCR-VL pipeline) from PyPI.
+def _settings():
+    return {
+        "max_new_tokens": PARSE_MAX_NEW_TOKENS,
+        "chart_recognition": USE_CHART_RECOGNITION,
+        "ocr_image_blocks": USE_OCR_FOR_IMAGE_BLOCK,
+        "paddlex_version": PADDLEX_VERSION,
+    }
+
+
 image = (
     modal.Image.from_registry(f"nvidia/cuda:{CUDA_TAG}", add_python="3.11")
     .entrypoint([])
@@ -57,6 +105,7 @@ image = (
     )
     .pip_install(
         f"paddleocr[doc-parser]=={PADDLEOCR_VERSION}",
+        f"paddlex[genai-client,ocr]=={PADDLEX_VERSION}",
         "fastapi[standard]",
         "pillow",
     )
@@ -190,13 +239,25 @@ class PaddleService:
         # (avoids RGB/BGR ndarray ambiguity that would corrupt OCR).
         with tempfile.NamedTemporaryFile(suffix=".png", delete=True) as tf:
             img.save(tf.name, format="PNG")
-            outputs = list(self.pipeline.predict(tf.name, use_queues=False, max_new_tokens=PARSE_MAX_NEW_TOKENS))
+            outputs = list(self.pipeline.predict(
+                tf.name, use_queues=False, max_new_tokens=PARSE_MAX_NEW_TOKENS,
+                use_chart_recognition=USE_CHART_RECOGNITION,
+                use_ocr_for_image_block=USE_OCR_FOR_IMAGE_BLOCK,
+            ))
 
         regions = []
         for res in outputs:
             data = res.json if hasattr(res, "json") else res
             # Unwrap the {"res": {...}} envelope the pipeline emits.
             payload = data.get("res", data) if isinstance(data, dict) else {}
+            try:
+                det_boxes = [
+                    {"label": b.get("label"), "score": b.get("score"),
+                     "coordinate": [float(v) for v in b.get("coordinate")[:4]]}
+                    for b in (res["layout_det_res"]["boxes"] or [])
+                ]
+            except Exception:  # noqa: BLE001 — scores are additive; a missing key leaves them None
+                det_boxes = []
             for blk in payload.get("parsing_res_list", []) or []:
                 bbox = blk.get("block_bbox") or blk.get("bbox")
                 if not bbox or len(bbox) != 4:
@@ -209,9 +270,16 @@ class PaddleService:
                 if order is None:
                     order = len(regions)
                 content = blk.get("block_content") or blk.get("content") or ""
+                label = str(blk.get("block_label") or blk.get("label") or "text")
+                bbox_f = [float(v) for v in bbox]
+                score, score_source = detector_score(bbox_f, label, det_boxes)
+                polygon = blk.get("block_polygon_points")
                 regions.append({
-                    "bbox": [float(v) for v in bbox],   # pixel x0 y0 x1 y1
-                    "label": str(blk.get("block_label") or blk.get("label") or "text"),
+                    "bbox": bbox_f,   # pixel x0 y0 x1 y1
+                    "label": label,
+                    "score": score,
+                    "score_source": score_source,
+                    "polygon": [[float(x), float(y)] for x, y in polygon] if polygon else None,
                     "content": content,
                     "order": int(order),
                     "truncation_suspected": truncation_suspected(content),
@@ -247,6 +315,7 @@ class PaddleService:
                 "model": "paddleocr-vl",
                 "pkg_version": getattr(self, "pkg_version", "unknown"),
                 "pipeline_version": getattr(self, "pipeline_version", PIPELINE_VERSION),
+                "settings": _settings(),
             }
 
         @api.post("/parse")
@@ -261,6 +330,7 @@ class PaddleService:
                 # Per-crop OCR: concatenate recognized text in reading order.
                 text = "\n".join(r["content"] for r in regions if r.get("content")).strip()
                 return {"text": text, "regions": regions, "width": width, "height": height}
-            return {"regions": regions, "width": width, "height": height, "max_new_tokens": PARSE_MAX_NEW_TOKENS}
+            return {"regions": regions, "width": width, "height": height,
+                    "max_new_tokens": PARSE_MAX_NEW_TOKENS, "settings": _settings()}
 
         return api

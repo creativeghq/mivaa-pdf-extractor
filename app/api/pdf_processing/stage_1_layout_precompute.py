@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import fitz  # PyMuPDF
 from PIL import Image
 
+from app.services.pdf.table_reader import reads_per_document, reread_flagged_tables
 from app.services.pdf.table_repair import verify_ocr_tables
 from app.services.pdf.text_layer_extractor import (
     LAYOUT_PROCESSING_VERSIONS,
@@ -422,7 +423,9 @@ async def precompute_document_layout(
         "none": 0,
     }
     repair_budget: Dict[str, int] = {"left": _REPAIR_CALLS_PER_DOCUMENT}
-    table_report: Dict[str, int] = {"checked": 0, "complete": 0, "suspect": 0, "truncated": 0, "recovered": 0, "repair_attempts": 0}
+    claude_budget: Dict[str, int] = {"left": reads_per_document()}
+    table_report: Dict[str, int] = {"checked": 0, "complete": 0, "suspect": 0, "truncated": 0, "recovered": 0, "repair_attempts": 0,
+                                    "claude_reads": 0, "claude_adopted": 0, "claude_failed": 0, "claude_skipped_budget": 0}
     persisted = 0
 
     # Circuit breaker: if the first pages all fail with HTTP/endpoint errors, the
@@ -511,6 +514,11 @@ async def precompute_document_layout(
                                 physical_page, job_id, document_id,
                                 PDF_POINTS_TO_PIXEL_ZOOM, _table_repair_enabled(), repair_budget,
                             ) if _text_layer_enabled() else {}
+                            if _table_repair_enabled():
+                                page_tables.update(await reread_flagged_tables(
+                                    image, layout_elements_payload, reference,
+                                    PDF_POINTS_TO_PIXEL_ZOOM, job_id, claude_budget,
+                                ))
                         except Exception as verify_err:
                             page_tables = {"error": f"{type(verify_err).__name__}: {verify_err}"}
                             logger.warning(

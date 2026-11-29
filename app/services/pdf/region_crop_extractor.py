@@ -213,6 +213,7 @@ async def extract_region_crops_for_physical_pages(
                             "extraction_layer": "region_crop",
                             "region_confidence": region.get("confidence"),
                             "region_type": region.get("region_type"),
+                            "region_text": region.get("text"),
                             "region_reading_order": region.get("reading_order"),
                             "image_quality": quality,
                             "render_dpi": round(crop_dpi),
@@ -324,6 +325,7 @@ async def _load_layout_regions_for_physical_pages(
                         "region_type": region_type,
                         "confidence": float(elem.get("confidence") or 0.85),
                         "reading_order": elem.get("reading_order"),
+                        "text": (elem.get("text_content") or "").strip() or None,
                     }
                 )
             except Exception:

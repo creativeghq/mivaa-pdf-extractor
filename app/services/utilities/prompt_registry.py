@@ -310,6 +310,7 @@ REQUIRED_PROMPTS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("extraction", "image_variant_tagging", "quality"),
     ("extraction", "colour_swatch_locate", "quality"),
     ("extraction", "shared_page_image_linking", "quality"),
+    ("extraction", "table_transcription", "table_reading"),
     ("extraction", "icon_metadata", "image_analysis"),
     ("extraction", "legend_care", "discovery"),
     ("extraction", "legend_certifications", "discovery"),

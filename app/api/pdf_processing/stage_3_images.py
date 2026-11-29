@@ -808,6 +808,19 @@ async def _run_phase_3_ocr_for_product(
         photo_regions        = {"IMAGE", "FIGURE", "PHOTO"}
 
         skipped_reason: Optional[str] = None
+        region_text = (metadata.get("region_text") or "").strip()
+        if extraction_layer == "region_crop" and region_type in photo_regions and region_text:
+            # The structural pass already read this photo's text. No skip reason: build_ocr_context_block
+            # ranks a skip reason above the text, so setting one would hide what was read.
+            counts["ocr_succeeded"] += 1
+            try:
+                sb.client.table("document_images").update({
+                    "ocr_text": region_text, "ocr_blocks": [], "ocr_failed": False, "ocr_attempts": 0,
+                    "ocr_skipped_reason": None,
+                }).eq("id", image_id).execute()
+            except Exception as upd_err:
+                logger.warning(f"      Phase 3 OCR: storing structural-pass text failed for {image_id}: {upd_err}")
+            continue
         if extraction_layer == "full_render":
             skipped_reason = "full_render_dup_of_stage_1_5"
         elif extraction_layer == "region_crop":

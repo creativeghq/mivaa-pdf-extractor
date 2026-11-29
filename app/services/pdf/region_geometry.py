@@ -115,7 +115,9 @@ def merge_split_photo_regions(regions: List[Dict[str, Any]], images: List["fitz.
         y0 = min(regions[i]["y"] for i in group)
         x1 = max(regions[i]["x"] + regions[i]["width"] for i in group)
         y1 = max(regions[i]["y"] + regions[i]["height"] for i in group)
-        merged.append({**regions[group[0]], "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0, "merged_from": len(group)})
+        text = "\n".join(t for t in (regions[i].get("text") for i in sorted(group, key=lambda i: regions[i].get("reading_order") or 0)) if t)
+        merged.append({**regions[group[0]], "x": x0, "y": y0, "width": x1 - x0, "height": y1 - y0,
+                       "merged_from": len(group), "text": text or None})
     return [r for i, r in enumerate(regions) if i not in used] + merged
 
 

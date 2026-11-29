@@ -38,6 +38,8 @@ PADDLE_LABEL_TO_REGION_TYPE: Dict[str, str] = {
     "footer_image": "TEXT",
     "aside_text": "TEXT",
     "number": "TEXT",
+    "reference_content": "TEXT",
+    "vision_footnote": "CAPTION",
     # captions
     "figure_caption": "CAPTION",
     "image_caption": "CAPTION",
@@ -56,6 +58,8 @@ PADDLE_LABEL_TO_REGION_TYPE: Dict[str, str] = {
     # math / code stay text-eligible
     "formula": "TEXT",
     "formula_number": "TEXT",
+    "display_formula": "TEXT",
+    "inline_formula": "TEXT",
     "equation": "TEXT",
     "algorithm": "TEXT",
     "code": "TEXT",
@@ -65,19 +69,17 @@ PADDLE_LABEL_TO_REGION_TYPE: Dict[str, str] = {
 #: these). RT-DETR's chart boxes are a new, welcome crop source.
 CROP_SOURCE_REGION_TYPES = frozenset({"IMAGE", "FIGURE"})
 
-#: Crop-source labels whose VLM-recognized content IS meaningful reading-order
-#: text (chart axis labels / values / titles, diagram annotations) — the VLM
-#: actually transcribed it, so preserve it as text_content instead of blanking
-#: it like a photo (S1-1). These stay crop sources (region_type FIGURE) AND
-#: contribute their text to chunking / discovery / embeddings.
-TEXT_BEARING_CROP_LABELS = frozenset({"chart", "diagram"})
+#: Crop-source labels whose content is text the VLM read (chart values, diagram notes, a name
+#: printed across a photo). They stay crop sources AND feed chunking / discovery. Only true when
+#: the Modal app runs with chart recognition and image-block OCR on; otherwise content is empty.
+TEXT_BEARING_CROP_LABELS = frozenset({"chart", "diagram", "image"})
 
 #: Labels whose recognized content is structured (kept as HTML in metadata for
 #: the TABLE region so Stage 2 can preserve table structure).
 TABLE_REGION_TYPES = frozenset({"TABLE"})
 
-#: Default per-region confidence (the Modal contract does not surface the
-#: detector score per region; if we add it later this becomes per-region).
+#: Used only when the Modal app matched no PP-DocLayoutV3 box to a block (or predates scores);
+#: `metadata.confidence_source` says which, so a default never reads as a measurement.
 DEFAULT_REGION_CONFIDENCE = 0.9
 
 
@@ -159,6 +161,16 @@ def parse_parse_response(payload: Dict[str, Any]) -> List[PaddleRegion]:
         if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
             skipped_degenerate += 1
             continue
+        meta: Dict[str, object] = {}
+        if raw.get("truncation_suspected") is True:
+            meta["truncation_suspected"] = True
+        score = raw.get("score")
+        if isinstance(score, (int, float)) and math.isfinite(score):
+            meta["score"] = float(score)
+            meta["score_source"] = raw.get("score_source") or "detector"
+        poly = _normalise_polygon(raw.get("polygon"), width, height)
+        if poly:
+            meta["polygon"] = poly
         nx0, ny0, nx1, ny1 = (
             _clamp01(x0 / width), _clamp01(y0 / height),
             _clamp01(x1 / width), _clamp01(y1 / height),
@@ -179,7 +191,7 @@ def parse_parse_response(payload: Dict[str, Any]) -> List[PaddleRegion]:
                 bbox=(nx0, ny0, nx1, ny1),
                 content=str(raw.get("content") or ""),
                 order=int(raw.get("order", len(out))),
-                metadata={"truncation_suspected": True} if raw.get("truncation_suspected") is True else {},
+                metadata=meta,
             )
         )
     if skipped_degenerate:
@@ -188,6 +200,22 @@ def parse_parse_response(payload: Dict[str, Any]) -> List[PaddleRegion]:
             f"(non-numeric, non-finite, or zero-area bbox)"
         )
     out.sort(key=lambda r: r.order)
+    return out
+
+
+def _normalise_polygon(points: Any, width: float, height: float) -> List[Tuple[float, float]]:
+    """PP-DocLayoutV3 polygon points (pixels of the image sent) → 0..1; [] when absent or unusable."""
+    if not isinstance(points, list) or len(points) < 3:
+        return []
+    out: List[Tuple[float, float]] = []
+    for pt in points:
+        try:
+            x, y = float(pt[0]), float(pt[1])
+        except (TypeError, ValueError, IndexError):
+            return []
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return []
+        out.append((_clamp01(x / width), _clamp01(y / height)))
     return out
 
 
@@ -214,7 +242,7 @@ def region_to_layout_element(
             "height": (y1 - y0) * page_height_px,
             "page": page_number,
         },
-        "confidence": DEFAULT_REGION_CONFIDENCE,
+        "confidence": region.metadata.get("score", DEFAULT_REGION_CONFIDENCE),
         "reading_order": region.order,
         "text_content": region.content if (
             region.region_type not in CROP_SOURCE_REGION_TYPES
@@ -227,6 +255,10 @@ def region_to_layout_element(
             "html": region.content if region.region_type in TABLE_REGION_TYPES else None,
             "source": "paddleocr-vl",
             "truncation_suspected": region.metadata.get("truncation_suspected") is True,
+            "confidence_source": region.metadata.get("score_source") or "default",
+            "polygon": [
+                [x * page_width_px, y * page_height_px] for x, y in region.metadata.get("polygon") or []
+            ] or None,
         },
     }
 
