@@ -1249,57 +1249,9 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
                 cached_status["last_checked"] = datetime.fromtimestamp(_ai_health_cache[cache_key]["timestamp"]).isoformat()
                 cached_status["cached"] = True
                 services_status["slig_endpoint"] = cached_status
-            elif force_refresh:
-                # Modal-hosted: probe the unauthenticated GET /health (a 200 means
-                # a container is warm; a cold endpoint cold-starts on first call).
-                # ONLY on ?force_refresh=true. A normal /health must NEVER probe —
-                # it cold-starts the scale-to-zero Modal GPU every hour + on every
-                # deploy. Mirrors the PaddleOCR block below.
-                try:
-                    import httpx
-                    start_time = time.time()
-                    health_url = settings.slig_modal_url.rstrip("/") + "/health"
-
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        response = await client.get(health_url)
-
-                    latency_ms = int((time.time() - start_time) * 1000)
-
-                    if response.status_code in [200, 503]:  # 503 = loading/cold-start
-                        status_result = {
-                            "status": "healthy",
-                            "message": "SLIG endpoint operational (Modal)",
-                            "latency_ms": latency_ms,
-                            "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                            "cached": False
-                        }
-                    else:
-                        status_result = {
-                            "status": "degraded",
-                            "message": f"HTTP {response.status_code}",
-                            "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                            "cached": False
-                        }
-
-                    services_status["slig_endpoint"] = status_result
-                    cache_data = {k: v for k, v in status_result.items() if k not in ["last_checked", "cached"]}
-                    _ai_health_cache[cache_key] = {"status": cache_data, "timestamp": current_time}
-                except Exception as api_error:
-                    status_result = {
-                        "status": "degraded",
-                        "message": f"Connection error: {str(api_error)[:100]}",
-                        "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                        "cached": False
-                    }
-                    services_status["slig_endpoint"] = status_result
-                    cache_data = {k: v for k, v in status_result.items() if k not in ["last_checked", "cached"]}
-                    _ai_health_cache[cache_key] = {"status": cache_data, "timestamp": current_time - _ai_health_cache_ttl + 60}
             else:
-                # Normal (non-forced) /health must NOT probe the Modal endpoint —
-                # SLIG is scale-to-zero, so a cold container is healthy by design and
-                # probing it just cold-starts the GPU (the recurring hourly /health
-                # poll + every deploy were waking it). Liveness is validated at job
-                # warmup. Use ?force_refresh=true to probe.
+                # Never probe the Modal endpoint, even on force_refresh: a probe boots a paid
+                # GPU. Live state comes from /api/internal/gpu-watch (Modal's account API).
                 status_result = {
                     "status": "healthy",
                     "message": "Configured (Modal scale-to-zero; not probed)",
@@ -1328,7 +1280,6 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
         paddle_cfg = settings.get_paddleocr_config()
         paddle_provider = "modal"
         paddle_base_url = (paddle_cfg.get("endpoint_url") or "").strip()
-        paddle_token = paddle_cfg.get("modal_api_key") or ""
         if paddle_cfg.get("enabled") and paddle_base_url:
             cache_key = "paddleocr_endpoint"
             current_time = time.time()
@@ -1338,63 +1289,8 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
                 cached_status["last_checked"] = datetime.fromtimestamp(_ai_health_cache[cache_key]["timestamp"]).isoformat()
                 cached_status["cached"] = True
                 services_status["paddleocr_endpoint"] = cached_status
-            elif force_refresh:
-                try:
-                    import httpx
-                    headers = {"Authorization": f"Bearer {paddle_token}"} if paddle_token else {}
-                    start_time = time.time()
-                    async with httpx.AsyncClient(timeout=10.0) as client:
-                        response = await client.get(
-                            paddle_base_url.rstrip("/") + "/health",
-                            headers=headers,
-                        )
-                    latency_ms = int((time.time() - start_time) * 1000)
-                    if response.status_code == 400 and "paused" in response.text.lower():
-                        status_result = {
-                            "status": "healthy",
-                            "message": f"PaddleOCR endpoint paused (cost-saving mode) · provider={paddle_provider}",
-                            "provider": paddle_provider,
-                            "latency_ms": latency_ms,
-                            "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                            "cached": False
-                        }
-                    elif response.status_code in [200, 503]:
-                        status_result = {
-                            "status": "healthy",
-                            "message": f"PaddleOCR endpoint operational · provider={paddle_provider}",
-                            "provider": paddle_provider,
-                            "latency_ms": latency_ms,
-                            "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                            "cached": False
-                        }
-                    else:
-                        status_result = {
-                            "status": "degraded",
-                            "message": f"HTTP {response.status_code} · provider={paddle_provider}",
-                            "provider": paddle_provider,
-                            "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                            "cached": False
-                        }
-                    services_status["paddleocr_endpoint"] = status_result
-                    cache_data = {k: v for k, v in status_result.items() if k not in ["last_checked", "cached"]}
-                    _ai_health_cache[cache_key] = {"status": cache_data, "timestamp": current_time}
-                except Exception as api_error:
-                    status_result = {
-                        "status": "degraded",
-                        "message": f"Connection error: {str(api_error)[:100]} · provider={paddle_provider}",
-                        "provider": paddle_provider,
-                        "last_checked": datetime.fromtimestamp(current_time).isoformat(),
-                        "cached": False
-                    }
-                    services_status["paddleocr_endpoint"] = status_result
-                    cache_data = {k: v for k, v in status_result.items() if k not in ["last_checked", "cached"]}
-                    _ai_health_cache[cache_key] = {"status": cache_data, "timestamp": current_time - _ai_health_cache_ttl + 60}
             else:
-                # Normal (non-forced) /health must NOT probe the Modal endpoint:
-                # PaddleOCR is scale-to-zero, so a cold container is healthy by
-                # design and probing it just wakes/queues requests on Modal (the
-                # recurring /health poll was flooding it as 'pending'). Liveness
-                # is validated at job warmup. Use ?force_refresh=true to probe.
+                # Never probe the Modal endpoint, even on force_refresh (see SLIG above).
                 status_result = {
                     "status": "healthy",
                     "message": f"Configured (Modal scale-to-zero; not probed) \u00b7 provider={paddle_provider}",
@@ -1580,6 +1476,7 @@ from app.api.extraction_eval_routes import router as extraction_eval_router  # n
 from app.api.tabular_routes import router as tabular_router  # noqa: E402
 from app.api.drawing_routes import router as drawing_router  # noqa: E402
 from app.api.catalog_routes import router as catalog_internal_router
+from app.api.gpu_watch_routes import router as gpu_watch_router  # noqa: E402
 from app.api.text_routes import router as text_internal_router  # noqa: E402
 from app.api.user_feedback import router as user_feedback_router
 from app.api.interior_design_routes import router as interior_design_router
@@ -1634,6 +1531,7 @@ app.include_router(internal_router)  # NEW: Internal modular endpoints for PDF p
 app.include_router(extraction_eval_router)  # Golden-case scoring of what the pipeline extracted (docs/extraction-evaluation.md)
 app.include_router(tabular_router)  # A question about a spreadsheet attachment: validated read-only SQL over a locked DuckDB
 app.include_router(drawing_router)  # Drawing geometry: scale, printed room areas, doors, walls, count-by-example
+app.include_router(gpu_watch_router)
 app.include_router(catalog_internal_router)  # NEW: Catalog rasterization helper (PDF page → PNG) for presentation_catalogs
 app.include_router(text_internal_router)  # Grammar matches from the local LanguageTool server
 app.include_router(user_feedback_router)  # NEW: User feedback with AI sentiment analysis (aspect-based, trends)
