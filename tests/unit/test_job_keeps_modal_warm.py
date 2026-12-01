@@ -32,3 +32,9 @@ def test_a_failed_ping_never_reaches_the_job():
     body = _method("_keep_models_warm")
     handlers = [h for h in ast.walk(body) if isinstance(h, ast.ExceptHandler)]
     assert handlers and all(not any(isinstance(n, ast.Raise) for n in ast.walk(h)) for h in handlers)
+
+
+def test_slig_is_never_kept_warm():
+    body = ast.unparse(_method("_keep_models_warm"))
+    assert "paddleocr_modal_url" in body
+    assert "slig_modal_url" not in body

@@ -47,10 +47,10 @@ class JobHeartbeat:
             logger.debug(f"heartbeat write failed for {self.job_id}: {e}")
 
     def _keep_models_warm(self) -> None:
-        """Ping each Modal GPU app so its container outlives a quiet stretch of the job.
+        """Ping PaddleOCR so its container outlives a quiet stretch of the job.
 
-        A cold start can wedge for the whole warm-up deadline, and a job goes longer than the
-        containers' idle windows (PaddleOCR 600s, SLIG 120s) without a call; 18 min measured.
+        Only PaddleOCR: its cold start can wedge for the whole warm-up deadline. SLIG cold-starts
+        in ~20s, and pinging it held a paid GPU through every non-embedding stage of every job.
         """
         try:
             import requests
@@ -58,7 +58,6 @@ class JobHeartbeat:
             cfg = get_settings()
             apps = (
                 (cfg.paddleocr_enabled, cfg.paddleocr_modal_url, cfg.paddleocr_modal_api_key),
-                (cfg.slig_enabled, cfg.slig_modal_url, cfg.slig_modal_api_key),
             )
             for enabled, url, key in apps:
                 if not enabled or not url:
