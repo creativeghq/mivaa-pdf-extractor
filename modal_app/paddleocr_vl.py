@@ -103,15 +103,18 @@ image = (
         f"paddlepaddle-gpu=={PADDLE_VERSION}",
         index_url="https://www.paddlepaddle.org.cn/packages/stable/cu126/",
     )
+    # paddle needs numpy 1.x, so the pins resolve WITH paddleocr: a later layer that
+    # downgraded numpy left pandas 3.x (needs numpy>=2) unimportable and crash-looped
+    # every container at startup.
     .pip_install(
         f"paddleocr[doc-parser]=={PADDLEOCR_VERSION}",
         f"paddlex[genai-client,ocr]=={PADDLEX_VERSION}",
         "fastapi[standard]",
         "pillow",
+        "numpy==1.26.4",
+        "scipy==1.11.4",
+        "pandas==2.2.3",
     )
-    # paddle needs numpy 1.x. Pin AFTER paddleocr so this layer DOWNGRADES
-    # whatever it resolved (the unpinned image pulled numpy 2.3.5 / scipy 1.17.1).
-    .pip_install("numpy==1.26.4", "scipy==1.11.4")
     # PaddleX caches downloaded models under ~/.paddlex; point it at the volume.
     .env({"PADDLE_PDX_CACHE_HOME": "/root/.paddlex"})
 )
