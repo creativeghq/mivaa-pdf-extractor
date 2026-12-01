@@ -52,6 +52,13 @@ def _iso(value: Any) -> Optional[str]:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+async def _month_days(month_start: datetime, now: datetime) -> Any:
+    if month_start.date() >= now.date():
+        return []
+    return await _modal("billing", "report", "--start", month_start.strftime("%Y-%m-%d"),
+                        "--end", now.strftime("%Y-%m-%d"), "--resolution", "d")
+
+
 @router.get("")
 async def gpu_watch(_: None = Depends(_verify_cron_secret)) -> Dict[str, Any]:
     if not (os.getenv("MODAL_TOKEN_ID") and os.getenv("MODAL_TOKEN_SECRET")):
@@ -66,8 +73,7 @@ async def gpu_watch(_: None = Depends(_verify_cron_secret)) -> Dict[str, Any]:
             _modal("container", "list"),
             _modal("billing", "report", "--start", hour_start.strftime("%Y-%m-%dT%H:%M:%S"),
                    "--end", hour_end.strftime("%Y-%m-%dT%H:%M:%S"), "--resolution", "h"),
-            _modal("billing", "report", "--start", month_start.strftime("%Y-%m-%d"),
-                   "--end", now.strftime("%Y-%m-%d"), "--resolution", "d"),
+            _month_days(month_start, now),
         )
     except Exception as e:  # noqa: BLE001 - reported as an unknown verdict, never as healthy
         return {"ok": False, "error": str(e)[:400]}
