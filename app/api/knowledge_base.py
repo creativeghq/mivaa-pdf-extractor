@@ -819,7 +819,7 @@ async def get_document_attachments(
     "/products/{product_id}/documents",
     response_model=List[KBDocResponse],
     summary="Get product documents",
-    description="Get all knowledge base documents attached to a product"
+    description="Get the knowledge base documents for a product: those attached to it plus those linked to its material category"
 )
 async def get_product_documents(
     product_id: str,
@@ -838,11 +838,24 @@ async def get_product_documents(
             .eq("product_id", product_id)\
             .eq("workspace_id", workspace_id)\
             .execute()
+        doc_ids = [att["document_id"] for att in attachments.data or []]
 
-        if not attachments.data:
+        # Docs linked to the product's material category apply to it too (same set as get_product_kb_docs).
+        product = supabase_client.client.table("products").select("category_id")\
+            .eq("id", product_id)\
+            .eq("workspace_id", workspace_id)\
+            .limit(1)\
+            .execute()
+        category_id = (product.data or [{}])[0].get("category_id")
+        if category_id:
+            links = supabase_client.client.table("kb_doc_category_links").select("document_id")\
+                .eq("material_category_id", category_id)\
+                .eq("workspace_id", workspace_id)\
+                .execute()
+            doc_ids += [link["document_id"] for link in links.data or [] if link["document_id"] not in doc_ids]
+
+        if not doc_ids:
             return []
-
-        doc_ids = [att["document_id"] for att in attachments.data]
 
         # Get documents. The workspace predicate repeats here rather than relying on
         # the attachment scope: the two tables are joined by an id that the caller
