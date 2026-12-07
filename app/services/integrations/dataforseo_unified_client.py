@@ -234,6 +234,7 @@ class DataForSEOUnifiedClient:
         attribution: Optional[CostAttribution] = None,
         log_kind: str = "labs",
         operation: str = "",
+        already_billed: bool = False,
     ) -> DataForSEOResult:
         """Single HTTP call with cost logging.
 
@@ -376,8 +377,9 @@ class DataForSEOUnifiedClient:
                 else:
                     items.append(r)
 
+        # A queued task's result repeats the cost its task_post was already booked at.
         self._log_cost(log_kind, attribution, operation, items=len(items), latency_ms=elapsed, success=True,
-                       cost_usd=cost)
+                       cost_usd=0.0 if already_billed else cost)
         return DataForSEOResult(ok=True, items=items, raw=data, status_code=resp.status_code,
                                 cost_usd=cost, latency_ms=elapsed)
 
@@ -556,13 +558,15 @@ class DataForSEOUnifiedClient:
     async def serp_google_organic_task_get(
         self, *, task_id: str, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        """One queued SERP's result. Free upstream. `raw.pending` when the queue has not answered."""
+        """One queued SERP's result. Free to fetch; `cost_usd` is what the task finally cost,
+        which can be below what task_post charged. `raw.pending` when the queue has not answered."""
         try:
             path = serp_targeting.task_get_path(task_id)
         except ValueError as e:
             return DataForSEOResult(ok=False, error=str(e), status_code=400)
         result = await self._call(path, method="GET", attribution=attribution, log_kind="serp",
-                                  operation=f"serp.google.organic.task_get:{task_id}")
+                                  operation=f"serp.google.organic.task_get:{task_id}",
+                                  already_billed=True)
         if not result.ok:
             pending = serp_targeting.is_task_pending(result.error)
             return DataForSEOResult(ok=False, items=result.items, raw={"pending": pending},

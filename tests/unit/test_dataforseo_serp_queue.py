@@ -93,3 +93,10 @@ def test_the_client_and_dispatcher_expose_the_queue():
         assert f'"{method}"' in routes
     assert '"/serp/google/organic/task_post"' in client
     assert "serp_targeting.task_get_path(task_id)" in client
+
+
+def test_fetching_a_result_does_not_book_its_cost_a_second_time():
+    client = _CLIENT.read_text(encoding="utf-8")
+    assert "cost_usd=0.0 if already_billed else cost" in client
+    get = client.split("async def serp_google_organic_task_get(")[1].split("async def ")[0]
+    assert "already_billed=True" in get
