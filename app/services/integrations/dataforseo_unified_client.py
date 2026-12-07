@@ -504,6 +504,76 @@ class DataForSEOUnifiedClient:
                                 attribution=attribution, log_kind="serp",
                                 operation=f"serp.google.organic:{keyword}")
 
+    async def serp_google_organic_task_post(
+        self, *, tasks: List[Dict[str, Any]], depth: int = 100, resolve_poisoned: bool = False,
+        attribution: Optional[CostAttribution] = None,
+    ) -> DataForSEOResult:
+        """Queue up to 100 Google SERPs on the Standard queue. `items` is one row per task
+        (tag, id, created, status, cost_usd); `ok` when at least one task was created."""
+        if not isinstance(tasks, list) or not tasks or len(tasks) > serp_targeting.QUEUE_BATCH_MAX:
+            return DataForSEOResult(
+                ok=False, status_code=400,
+                error=f"tasks must be a list of 1-{serp_targeting.QUEUE_BATCH_MAX} items")
+        try:
+            body = [
+                serp_targeting.queued_organic_task(
+                    tag=t.get("tag"), keyword=t.get("keyword"),
+                    country_location=country_to_location(t.get("country_code")),
+                    language_code=t.get("language_code") or "en", depth=depth, paa_depth=0,
+                    device=t.get("device"), location_code=t.get("location_code"),
+                    resolve_poisoned=bool(resolve_poisoned),
+                )
+                for t in tasks
+            ]
+        except (ValueError, AttributeError) as e:
+            return DataForSEOResult(ok=False, error=str(e), status_code=400)
+        result = await self._call("/serp/google/organic/task_post", body,
+                                  attribution=attribution, log_kind="serp",
+                                  operation=f"serp.google.organic.task_post:{len(body)}")
+        posted = serp_targeting.posted_tasks(result.raw)
+        if not posted:
+            return result
+        created = any(p["created"] for p in posted)
+        return DataForSEOResult(
+            ok=created, items=posted, status_code=result.status_code,
+            cost_usd=sum(p["cost_usd"] for p in posted),
+            error=None if created else result.error, latency_ms=result.latency_ms)
+
+    async def serp_google_organic_tasks_ready(
+        self, *, attribution: Optional[CostAttribution] = None,
+    ) -> DataForSEOResult:
+        """Queued SERPs that are finished and not collected yet. Free upstream."""
+        result = await self._call("/serp/google/organic/tasks_ready", method="GET",
+                                  attribution=attribution, log_kind="serp",
+                                  operation="serp.google.organic.tasks_ready")
+        if not result.ok:
+            return result
+        ready = [{"id": r.get("id"), "tag": r.get("tag"), "date_posted": r.get("date_posted")}
+                 for r in result.items if isinstance(r, dict) and r.get("id")]
+        return DataForSEOResult(ok=True, items=ready, status_code=result.status_code,
+                                cost_usd=result.cost_usd, latency_ms=result.latency_ms)
+
+    async def serp_google_organic_task_get(
+        self, *, task_id: str, attribution: Optional[CostAttribution] = None,
+    ) -> DataForSEOResult:
+        """One queued SERP's result. Free upstream. `raw.pending` when the queue has not answered."""
+        try:
+            path = serp_targeting.task_get_path(task_id)
+        except ValueError as e:
+            return DataForSEOResult(ok=False, error=str(e), status_code=400)
+        result = await self._call(path, method="GET", attribution=attribution, log_kind="serp",
+                                  operation=f"serp.google.organic.task_get:{task_id}")
+        if not result.ok:
+            pending = serp_targeting.is_task_pending(result.error)
+            return DataForSEOResult(ok=False, items=result.items, raw={"pending": pending},
+                                    status_code=result.status_code, error=result.error,
+                                    latency_ms=result.latency_ms)
+        first = next((r for t in (result.raw.get("tasks") or []) for r in (t.get("result") or [])
+                      if isinstance(r, dict)), {})
+        return DataForSEOResult(ok=True, items=result.items, raw={"datetime": first.get("datetime")},
+                                status_code=result.status_code, cost_usd=result.cost_usd,
+                                latency_ms=result.latency_ms)
+
     async def serp_google_locations(
         self, *, country_code: str, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
