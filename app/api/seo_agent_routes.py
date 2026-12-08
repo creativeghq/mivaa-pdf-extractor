@@ -312,6 +312,8 @@ async def brand_search_audit(request: Request, body: BrandSearchAuditRequest):
         country_code=body.country_code,
         language_code=body.language_code,
         attribution=attribution,
+        # Your own brand name is where a poisoned SERP reads as "others outrank you".
+        resolve_poisoned=True,
     )
     return {
         "success": result.ok,
