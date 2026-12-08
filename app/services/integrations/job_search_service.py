@@ -629,6 +629,7 @@ async def search_via_dataforseo_serp(
                 "location_name": location_name,
                 "depth": min(max(limit_per_query, 10), 30),
                 "resolve_goto_urls": True,
+                "resolve_poisoned_results": False,
             }]
             if country_code:
                 body[0]["location_country_code"] = country_code.upper()

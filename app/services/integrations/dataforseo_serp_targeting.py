@@ -57,9 +57,8 @@ def organic_task(
     }
     if paa_depth and paa_depth > 0:
         task["people_also_ask_click_depth"] = min(int(paa_depth), 4)
-    if resolve_poisoned:
-        # Restores organic listings Google swapped for automated requests; +1 page charge.
-        task["resolve_poisoned_results"] = True
+    # Always explicit: DataForSEO turns the check on by default from 2026-12-21 (+1 page charge).
+    task["resolve_poisoned_results"] = bool(resolve_poisoned)
     return task
 
 

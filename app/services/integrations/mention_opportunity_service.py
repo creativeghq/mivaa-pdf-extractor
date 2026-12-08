@@ -945,6 +945,7 @@ class MentionOpportunityService:
                 "language_code": language_code,
                 "depth": 30,
                 "people_also_ask_click_depth": 1,
+                "resolve_poisoned_results": False,
             }]
             call_start = time.time()
             try:

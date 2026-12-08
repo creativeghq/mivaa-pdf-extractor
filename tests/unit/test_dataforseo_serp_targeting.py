@@ -44,8 +44,8 @@ class TestDevice:
 
 
 class TestPoisonedResults:
-    def test_off_unless_asked(self):
-        assert "resolve_poisoned_results" not in _task()
+    def test_off_unless_asked_and_sent_explicitly(self):
+        assert _task()["resolve_poisoned_results"] is False
 
     def test_sent_when_asked(self):
         assert _task(resolve_poisoned=True)["resolve_poisoned_results"] is True
