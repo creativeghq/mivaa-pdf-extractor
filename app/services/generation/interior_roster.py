@@ -4,7 +4,7 @@ from typing import Optional
 
 
 # Model configurations. The `gemini_edge` rows are ONE upstream (generate-interior-gemini) reached
-# with a `model_tier` that selects the model: pro -> gemini-3-pro-image, grok -> grok-aurora.
+# with a `model_tier` that selects the model: grok -> grok-aurora. Google's Nano Banana 3 runs on Replicate below.
 # Every Replicate row takes reference images, so the same row serves both rosters.
 _REPLICATE_2026_11 = [
     {"id": "nano-banana-3", "name": "Nano Banana 3", "provider": "replicate",
@@ -22,8 +22,6 @@ _REPLICATE_2026_11 = [
 
 def _edge_rows(capability: str) -> list:
     return [
-        {"id": "gemini-interior-pro", "registry_id": "gemini-3-pro-image", "name": "Gemini 3 Pro", "provider": "gemini",
-         "route": "gemini_edge", "capability": capability, "cost_per_generation": 0.0, "model_tier": "pro"},
         {"id": "grok-aurora-interior", "registry_id": "xai-aurora", "name": "Grok Aurora", "provider": "xai",
          "route": "gemini_edge", "capability": capability, "cost_per_generation": 0.0, "model_tier": "grok"},
     ]
