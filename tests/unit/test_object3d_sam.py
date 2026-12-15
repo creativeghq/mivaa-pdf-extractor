@@ -56,6 +56,12 @@ def test_a_failed_premium_upgrade_keeps_the_model_it_replaced():
     assert '"model_storage_path": body.previous_path' in handler
 
 
+def test_a_failed_remake_of_a_room_piece_keeps_the_model_it_had():
+    handler = _SRC[_SRC.index('logger.warning("object3d %s %s failed'):]
+    room = handler[handler.index("elif body.previous_path:"):]
+    assert room.index('"model_status": "ready", "model_storage_path": body.previous_path') < room.index('"model_status": "failed"')
+
+
 def _routes():
     return pytest.importorskip("app.api.object3d_routes")
 

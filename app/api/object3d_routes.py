@@ -353,6 +353,11 @@ async def _run(body: GenerateBody) -> None:
             _mark(body.target, body.row_id, {"status": "failed", "error": msg})
             if body.link_object_id:
                 _mark("scene_object", body.link_object_id, {"model_status": "failed", "model_error": msg})
+        elif body.previous_path:
+            _mark("scene_object", body.row_id, {
+                "model_status": "ready", "model_storage_path": body.previous_path, "model_error": msg,
+                "model_updated_at": datetime.now(timezone.utc).isoformat(),
+            })
         else:
             _mark("scene_object", body.row_id, {"model_status": "failed", "model_error": msg})
 
