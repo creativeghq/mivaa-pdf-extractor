@@ -499,7 +499,7 @@ class ImageSourcing:
             if g is not None:
                 ok, fidelity = repair_is_faithful(crop_img, g, native)
                 if ok:
-                    restored, method = g, "gemini-3.1-flash-image"
+                    restored, method = g, "gemini-nano-banana-3"
                 else:
                     self.log.info(f"   ✖ Gemini repair redrew {crop['id']} (fidelity {fidelity}) — using the classical clean-up")
         if restored is None and repairable:
@@ -760,7 +760,7 @@ async def redo_repairs_with_gemini(document_id: str, workspace_id: str, user_id:
         if not products:
             continue
         saved = await s._store(products[0], repaired, old.get("page_number") or 1, "restored", "pdf_processing",
-                               {"restored_from": source["id"], "restore_method": "gemini-3.1-flash-image", "restore_fidelity": fidelity,
+                               {"restored_from": source["id"], "restore_method": "gemini-nano-banana-3", "restore_fidelity": fidelity,
                                 "source_native_px": native, "replaces_repair": old["id"]}, meta.get("ai_classification"), old["document_id"])
         if not saved:
             continue

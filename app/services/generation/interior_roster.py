@@ -7,8 +7,8 @@ from typing import Optional
 # with a `model_tier` that selects the model: pro -> gemini-3-pro-image, grok -> grok-aurora.
 # Every Replicate row takes reference images, so the same row serves both rosters.
 _REPLICATE_2026_11 = [
-    {"id": "nano-banana-2.1", "name": "Nano Banana 2.1", "provider": "replicate",
-     "model": "google/nano-banana-2.1", "cost_per_generation": 0.05, "input_schema": "nano_banana"},
+    {"id": "nano-banana-3", "name": "Nano Banana 3", "provider": "replicate",
+     "model": "google/nano-banana-3", "cost_per_generation": 0.05, "input_schema": "nano_banana"},
     {"id": "gpt-image-2.6", "name": "GPT Image 2.6", "provider": "replicate",
      "model": "openai/gpt-image-2.6-sunburst", "cost_per_generation": 0.09, "input_schema": "gpt_image"},
     {"id": "seedream-5-pro", "name": "Seedream 5 Pro", "provider": "replicate",
