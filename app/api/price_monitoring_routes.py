@@ -164,12 +164,15 @@ def _enforce_tracked_query_owner(
     raise HTTPException(status_code=403, detail="not the owner of this tracked_query")
 
 
-def _resolve_product_context(sb, product_id: str) -> Dict[str, Any]:
-    """Fetch product name/manufacturer/dimensions for find_or_create."""
+def _resolve_product_context(sb, product_id: str, workspace_id: Optional[str]) -> Dict[str, Any]:
+    """Fetch product name/manufacturer/dimensions for find_or_create, within the caller's workspace."""
+    if not workspace_id:
+        raise HTTPException(status_code=404, detail=f"product {product_id} not found")
     prod = (
         sb.table("products")
         .select("id, name, metadata")
         .eq("id", product_id)
+        .eq("workspace_id", workspace_id)
         .maybe_single()
         .execute()
     )
@@ -337,7 +340,7 @@ async def track_product(
 ):
     body = body or TrackProductRequest()
     sb = get_supabase_client().client
-    ctx = _resolve_product_context(sb, product_id)
+    ctx = _resolve_product_context(sb, product_id, workspace.workspace_id if workspace else None)
 
     profile = (
         sb.table("user_profiles")
@@ -429,7 +432,7 @@ async def refresh_product(
         # Auto-enroll on first call so the UI's Refresh button works without a
         # separate /track click.
         sb = get_supabase_client().client
-        ctx = _resolve_product_context(sb, product_id)
+        ctx = _resolve_product_context(sb, product_id, workspace.workspace_id if workspace else None)
         profile = (
             sb.table("user_profiles")
             .select("location_country_code, location")
@@ -664,7 +667,7 @@ async def add_url_only(
     workspace: WorkspaceContext = Depends(get_workspace_context),
 ):
     sb = get_supabase_client().client
-    ctx = _resolve_product_context(sb, product_id)
+    ctx = _resolve_product_context(sb, product_id, workspace.workspace_id if workspace else None)
     service = get_tracked_queries_service()
 
     # Before the debit, not after (invariant 10): a URL we will refuse to fetch is not
@@ -774,7 +777,7 @@ async def market_check(
     manufacturer: Optional[str] = body.manufacturer
 
     if product_id and not product_name:
-        ctx = _resolve_product_context(sb, product_id)
+        ctx = _resolve_product_context(sb, product_id, workspace.workspace_id if workspace else None)
         product_name = ctx["name"]
         dimensions = dimensions or ctx["dimensions"]
         manufacturer = manufacturer or ctx["manufacturer"]
@@ -1313,7 +1316,7 @@ async def legacy_start(
     workspace: WorkspaceContext = Depends(get_workspace_context),
 ):
     sb = get_supabase_client().client
-    ctx = _resolve_product_context(sb, body.product_id)
+    ctx = _resolve_product_context(sb, body.product_id, workspace.workspace_id if workspace else None)
     profile = (
         sb.table("user_profiles")
         .select("location_country_code, location")
@@ -1362,7 +1365,7 @@ async def legacy_check_now(
     service = get_tracked_queries_service()
     tq = await service.find_for_product(body.product_id)
     if not tq:
-        ctx = _resolve_product_context(sb, body.product_id)
+        ctx = _resolve_product_context(sb, body.product_id, workspace.workspace_id if workspace else None)
         profile = (
             sb.table("user_profiles")
             .select("location_country_code, location")
