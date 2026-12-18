@@ -412,3 +412,21 @@ def test_clean_price_scan_is_cached_and_counted(monkeypatch, routes, lookup):
     assert out.success is True
     assert rec.cached == ["price"]
     assert rec.finalized == ["success"]
+
+
+# ── price figures and scan languages ────────────────────────────────────────
+
+def _priced(price, currency):
+    return SimpleNamespace(price=price, currency=currency, verified=True)
+
+
+def test_price_figures_never_mix_currencies(routes):
+    stats = routes._compute_stats([
+        _priced(100.0, "EUR"), _priced(120.0, "EUR"), _priced(450.0, "PLN"), _priced(None, "EUR"),
+    ])
+    assert (stats.currency, stats.count, stats.min, stats.max, stats.median) == ("EUR", 2, 100.0, 120.0, 110.0)
+
+
+def test_a_country_scan_also_reads_that_countrys_language(routes):
+    assert routes._scan_languages("gr") == ["en", "el"]
+    assert routes._scan_languages(None) == ["en"]

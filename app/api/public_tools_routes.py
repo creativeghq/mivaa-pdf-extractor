@@ -508,11 +508,12 @@ def _compute_stats(hits: List[InternalPriceHit]) -> PublicMarketStats:
     priced = [h for h in hits if h.price is not None]
     if not priced:
         return PublicMarketStats(count=0, verified_count=0)
+    currencies = [h.currency for h in priced if h.currency]
+    currency = max(dict.fromkeys(currencies), key=currencies.count) if currencies else None
+    priced = [h for h in priced if h.currency == currency]
     values = sorted([float(h.price) for h in priced])
     n = len(values)
     median = values[n // 2] if n % 2 else (values[n // 2 - 1] + values[n // 2]) / 2
-    currencies = [h.currency for h in priced if h.currency]
-    currency = max(set(currencies), key=currencies.count) if currencies else None
     return PublicMarketStats(
         count=n,
         verified_count=sum(1 for h in priced if h.verified),
@@ -521,6 +522,18 @@ def _compute_stats(hits: List[InternalPriceHit]) -> PublicMarketStats:
         median=median,
         currency=currency,
     )
+
+
+_COUNTRY_LANGUAGE = {
+    "GR": "el", "CY": "el", "DE": "de", "AT": "de", "CH": "de", "FR": "fr", "IT": "it", "ES": "es",
+    "PT": "pt", "NL": "nl", "BE": "nl", "PL": "pl", "RO": "ro", "BG": "bg", "TR": "tr", "CZ": "cs",
+}
+
+
+def _scan_languages(country_code: Optional[str]) -> List[str]:
+    """English plus the country's own language: the news source answers one language per call."""
+    local = _COUNTRY_LANGUAGE.get((country_code or "").upper())
+    return ["en", local] if local else ["en"]
 
 
 def _mention_alias_list(aliases: Optional[List[str]]) -> List[str]:
@@ -709,7 +722,7 @@ async def mention_scan(body: PublicMentionScanRequest, request: Request) -> Publ
         product_type=None,
         must_have_tokens=[label] + aliases,
         competitor_brands=[],
-        language_codes=["en"],
+        language_codes=_scan_languages(body.country_code),
     )
     sources_enabled = {"news": True, "blogs": True, "rss": False, "youtube": False}
     country_codes = [body.country_code.upper()] if body.country_code else []
