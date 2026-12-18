@@ -74,12 +74,12 @@ def discover_modules(package: str = "app.modules") -> Dict[str, ModuleDefinition
 
 
 def list_registered_modules() -> List[ModuleDefinition]:
-    """Return the list of modules discovered at startup."""
-    return list(_registry.values())
+    """Every discoverable module. Discovery runs here, not at package import, to avoid import cycles."""
+    return list(discover_modules().values())
 
 
 def get_module(slug: str) -> Optional[ModuleDefinition]:
-    return _registry.get(slug)
+    return discover_modules().get(slug)
 
 
 def _refresh_enabled_cache() -> None:

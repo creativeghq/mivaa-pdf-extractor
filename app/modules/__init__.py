@@ -26,9 +26,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Populate the registry on first import. Safe to call multiple times.
-discover_modules()
-
 
 def mount_module_routers(app: "FastAPI") -> None:
     """Mount every registered module's APIRouter on the FastAPI app."""
