@@ -11,7 +11,7 @@ from typing import Optional
 from pathlib import Path
 from collections import defaultdict, deque
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile, status, Request
 from fastapi.responses import JSONResponse, FileResponse, StreamingResponse
 
 from ..schemas.images import (
@@ -22,7 +22,6 @@ from ..schemas.images import (
     ImageSearchRequest,
     ImageSearchResponse,
     ImageMetadata,
-    SimilarImage,
     ImageBatchResult
 )
 from ..schemas.common import BaseResponse, ProcessingStatus
@@ -32,7 +31,7 @@ from ..services.core.supabase_client import get_supabase_client
 from ..services.images.classification_verdict import classification_failed, verdict_update
 from ..dependencies import get_current_user, resolve_workspace_id
 from ..middleware.jwt_auth import User
-from ..utils.ssrf_guard import assert_safe_url, SSRFError
+from ..utils.ssrf_guard import MAX_IMAGE_BYTES, SSRFError, assert_safe_url, safe_fetch_bytes
 from ..utils.credit_metering import meter_operation, refund_operation
 from ..config import get_settings
 
@@ -50,7 +49,7 @@ def _assert_user_in_workspace(supabase, user_id, row_workspace_id) -> None:
     be an active member of the row's workspace (mirrors the /export D21 check; 404 to
     avoid id enumeration). Multi-workspace admins pass for any workspace they belong to."""
     if not row_workspace_id:
-        return  # legacy row with no workspace — nothing to scope against
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image not found")
     mem = (
         supabase.client.table("workspace_members").select("id")
         .eq("user_id", user_id).eq("workspace_id", row_workspace_id)
@@ -179,31 +178,13 @@ async def analyze_image(
             )
             
         except Exception as service_error:
-            logger.warning(f"Material Kai service failed: {str(service_error)}, using database fallback")
-            refund_operation(current_user, _billed, "image_analyze")  # #250 H1: fell back to free DB data
-
-            # Fallback to database data
-            # Create proper metadata
-            metadata = ImageMetadata(
-                width=image_data.get("width", 0),
-                height=image_data.get("height", 0),
-                format=image_data.get("format", "JPEG"),
-                size_bytes=0
+            logger.error(f"Image analysis failed upstream: {service_error}")
+            refund_operation(current_user, _billed, "image_analyze")
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Image analysis is unavailable; no credits were charged",
             )
 
-            return ImageAnalysisResponse(
-                success=True,
-                message="Image analysis completed using database fallback",
-                image_id=request.image_id or image_data.get("id", "external"),
-                status=ProcessingStatus.COMPLETED,
-                description=image_data.get("description", "No description available"),
-                detected_objects=image_data.get("detected_objects", []),
-                detected_text=image_data.get("detected_text", []),
-                metadata=metadata,
-                analysis_types_performed=request.analysis_types,
-                processing_time_ms=100.0
-            )
-        
     except HTTPException:
         raise
     except SSRFError:
@@ -256,19 +237,16 @@ async def analyze_batch_images(
 
                     # #250 D23: skip images outside the caller's workspaces (mark not-found,
                     # don't leak existence) so a batch can't analyze other tenants' images.
-                    _img_ws = img_data.get("workspace_id")
-                    if _img_ws:
-                        _mem = supabase.client.table("workspace_members").select("id")\
-                            .eq("user_id", current_user.get("user_id")).eq("workspace_id", _img_ws)\
-                            .eq("status", "active").limit(1).execute()
-                        if not _mem.data:
-                            batch_results.append(ImageBatchResult(
-                                image_id=image_id,
-                                status=ProcessingStatus.FAILED,
-                                error=f"Image {image_id} not found in database",
-                                processing_time_ms=0.0,
-                            ))
-                            continue
+                    try:
+                        _assert_user_in_workspace(supabase, current_user.get("user_id"), img_data.get("workspace_id"))
+                    except HTTPException:
+                        batch_results.append(ImageBatchResult(
+                            image_id=image_id,
+                            status=ProcessingStatus.FAILED,
+                            error=f"Image {image_id} not found in database",
+                            processing_time_ms=0.0,
+                        ))
+                        continue
 
                     # Try Material Kai service first
                     # #250 H1/H6: debit one Opus-vision call per image BEFORE it runs; refund on failure.
@@ -309,33 +287,14 @@ async def analyze_batch_images(
                             processing_time_ms=analysis_result.get("processing_time_ms", 100.0)
                         ))
                         
-                    except Exception:
-                        # Fallback to database data — the paid vision call didn't produce a result.
-                        refund_operation(current_user, _billed, "image_analyze_batch")  # #250 H1
-                        # Create proper metadata
-                        metadata = ImageMetadata(
-                            width=img_data.get("width", 0),
-                            height=img_data.get("height", 0),
-                            format=img_data.get("format", "JPEG"),
-                            size_bytes=0
-                        )
-
+                    except Exception as service_error:
+                        logger.error(f"Image analysis failed upstream for {image_id}: {service_error}")
+                        refund_operation(current_user, _billed, "image_analyze_batch")
                         batch_results.append(ImageBatchResult(
                             image_id=image_id,
-                            status=ProcessingStatus.COMPLETED,
-                            result=ImageAnalysisResponse(
-                                success=True,
-                                message="Image analysis completed using database fallback",
-                                image_id=image_id,
-                                status=ProcessingStatus.COMPLETED,
-                                description=img_data.get("description", "No description available"),
-                                detected_objects=img_data.get("detected_objects", []),
-                                detected_text=img_data.get("detected_text", []),
-                                metadata=metadata,
-                                analysis_types_performed=request.analysis_types,
-                                processing_time_ms=100.0
-                            ),
-                            processing_time_ms=100.0
+                            status=ProcessingStatus.FAILED,
+                            error="Image analysis is unavailable; no credits were charged",
+                            processing_time_ms=0.0,
                         ))
                 else:
                     # Image not found
@@ -390,196 +349,24 @@ async def analyze_batch_images(
 async def search_similar_images(
     request: ImageSearchRequest, current_user: dict = Depends(get_current_user)
 ) -> ImageSearchResponse:
-    """
-    Search for similar images using visual similarity or description matching.
-
-    Supports both image-to-image and text-to-image search.
-    """
-    # Bind the caller-supplied workspace to the authenticated identity (invariant 1).
-    workspace_id = await resolve_workspace_id(current_user, request.workspace_id)
-    # Tenancy: scope to the caller's workspace. Required — without it the query below returned
-    # document_images across ALL tenants. The gateway validates the caller is a member of this
-    # workspace before forwarding. Raised before the inner try/except so it surfaces as a 400.
-    if not workspace_id:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="workspace_id is required")
-    try:
-        logger.info("Starting image similarity search")
-        start_time = datetime.utcnow()
-
-        # Perform real image search using Supabase database
-        supabase = get_supabase_client()
-
-        # Calculate search time
-        search_time = (datetime.utcnow() - start_time).total_seconds() * 1000
-
-        # Perform real image search in database
-        similar_images = []
-
-        try:
-            # Query images from database based on search criteria
-            query = supabase.client.table('document_images').select('*')
-
-            # Tenancy filter — never return another workspace's images.
-            query = query.eq('workspace_id', workspace_id)
-
-            # Apply filters if provided
-            if request.document_ids:
-                query = query.in_('document_id', request.document_ids)
-
-            if request.image_types:
-                query = query.in_('image_type', request.image_types)
-
-            if request.tags:
-                query = query.contains('tags', request.tags)
-
-            # Limit results
-            query = query.limit(request.limit)
-
-            # Execute query
-            result = query.execute()
-
-            # Process results into similar images format
-            for img_data in result.data:
-                similar_images.append(SimilarImage(
-                    image_id=img_data.get("id", ""),
-                    document_id=img_data.get("document_id") or "unknown",
-                    document_name=f"Document for image {img_data.get('id', 'unknown')}",
-                    page_number=1,
-                    similarity_score=0.95,  # Real similarity would come from vector search
-                    image_url=img_data.get("image_url", ""),
-                    description=img_data.get("description", ""),
-                    tags=img_data.get("tags", []),
-                    dimensions={
-                        "width": img_data.get("width", 0),
-                        "height": img_data.get("height", 0)
-                    }
-                ))
-
-        except Exception as db_error:
-            logger.warning(f"Database search failed: {str(db_error)}, returning empty results")
-
-        response = ImageSearchResponse(
-            success=True,
-            message=f"Found {len(similar_images)} similar images",
-            query_info={
-                "type": "image" if request.query_image_id else "description",
-                "query": request.query_image_id or request.query_description,
-                "filters_applied": bool(request.document_ids or request.image_types or request.tags)
-            },
-            similar_images=similar_images,
-            total_found=len(similar_images),
-            search_time_ms=search_time
-        )
-
-        logger.info(f"Image similarity search completed: {len(similar_images)} results")
-        return response
-
-    except Exception as e:
-        logger.error(f"Image similarity search failed: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Image similarity search failed: {str(e)}"
-        )
+    """Refused: this route never compared images, it returned any rows with an invented 0.95 score."""
+    await resolve_workspace_id(current_user, request.workspace_id)
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail="Image similarity search is served by POST /api/rag/search",
+    )
 
 
 @router.post("/upload-and-analyze", response_model=ImageAnalysisResponse)
 async def upload_and_analyze_image(
     file: UploadFile = File(...),
-    analysis_types: str = Form(default="description,ocr"),
-    confidence_threshold: float = Form(default=0.5),
-    material_kai: MaterialKaiService = Depends(get_material_kai_service),
-    current_user: User = Depends(get_current_user),
+    _user: dict = Depends(get_current_user),
 ) -> ImageAnalysisResponse:
-    """
-    Upload and analyze an image file in a single request.
-
-    Supports various analysis types and returns comprehensive results.
-    """
-    try:
-        logger.info(f"Starting upload and analyze for file: {file.filename}")
-
-        # Validate file type
-        if not file.content_type or not file.content_type.startswith('image/'):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="File must be an image"
-            )
-
-        # Read file content
-        file_content = await file.read()
-
-        if len(file_content) > 10 * 1024 * 1024:  # 10MB limit
-            raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                detail="File size exceeds 10MB limit"
-            )
-
-        # Generate temporary image ID
-        temp_image_id = f"upload_{uuid.uuid4().hex[:12]}"
-
-        # Try Material Kai service first
-        # #250 H1: debit the Opus-vision call BEFORE it runs; refund on failure.
-        _billed = await meter_operation(current_user, "image-analyze", "image_upload_analyze")
-        try:
-            analysis_result = await material_kai.analyze_image_data(
-                image_data=file_content,
-                analysis_types=analysis_types.split(','),
-                confidence_threshold=confidence_threshold
-            )
-
-            return ImageAnalysisResponse(
-                success=True,
-                message="Image analysis completed successfully",
-                image_id=temp_image_id,
-                status=ProcessingStatus.COMPLETED,
-                description=analysis_result.get("description", f"Uploaded image {file.filename}"),
-                detected_objects=analysis_result.get("detected_objects", []),
-                detected_text=analysis_result.get("detected_text", []),
-                metadata=analysis_result.get("metadata", {
-                    "width": 1024,
-                    "height": 768,
-                    "format": "JPEG",
-                    "size_bytes": len(file_content)
-                }),
-                analysis_types_performed=analysis_types.split(','),
-                processing_time_ms=analysis_result.get("processing_time_ms", 150.0)
-            )
-
-        except Exception as service_error:
-            logger.warning(f"Material Kai service failed: {str(service_error)}, using basic analysis")
-            refund_operation(current_user, _billed, "image_upload_analyze")  # #250 H1: fell back to free basic analysis
-
-            # Basic analysis fallback
-            return ImageAnalysisResponse(
-                success=True,
-                message="Image analysis completed using basic analysis",
-                image_id=temp_image_id,
-                status=ProcessingStatus.COMPLETED,
-                description=f"Uploaded image {file.filename}",
-                detected_objects=[],
-                detected_text=[],
-                metadata={
-                    "width": 1024,
-                    "height": 768,
-                    "format": "JPEG",
-                    "size_bytes": len(file_content),
-                    "color_mode": "RGB",
-                    "resolution_dpi": 72,
-                    "quality_score": 0.8,
-                    "sharpness_score": 0.7
-                },
-                analysis_types_performed=analysis_types.split(','),
-                processing_time_ms=150.0
-            )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Upload and analyze failed: {str(e)}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Upload and analyze failed: {str(e)}"
-        )
+    """Refused: no analyser takes raw bytes here; it answered invented dimensions and quality as success."""
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail="Image upload analysis is not available",
+    )
 
 
 @router.get("/health", response_model=BaseResponse)
@@ -697,16 +484,7 @@ async def export_document_images(
         # Pentest #250 D21: this endpoint streamed ALL images of a document by id to any
         # authenticated user (cross-tenant bulk exfiltration). Require the caller to be an
         # active member of the document's workspace (404 to avoid id enumeration).
-        _img_ws_id = result.data[0].get("workspace_id")
-        if _img_ws_id:
-            _mem = supabase.client.table("workspace_members").select("id")\
-                .eq("user_id", current_user.get("user_id")).eq("workspace_id", _img_ws_id)\
-                .eq("status", "active").limit(1).execute()
-            if not _mem.data:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"No images found for document {document_id}"
-                )
+        _assert_user_in_workspace(supabase, current_user.get("user_id"), result.data[0].get("workspace_id"))
 
         images = result.data
 
@@ -718,7 +496,7 @@ async def export_document_images(
             )
 
         # Safety check: estimated size limit (500 MB)
-        estimated_size = sum(img.get("size_bytes", 0) for img in images)
+        estimated_size = sum((img.get("size_bytes") or 0) for img in images)
         max_size_bytes = 500 * 1024 * 1024  # 500 MB
         if estimated_size > max_size_bytes:
             raise HTTPException(
@@ -747,20 +525,16 @@ async def export_document_images(
                         # Download image in chunks (streaming)
                         logger.debug(f"📥 Downloading image {idx}/{len(images)}: {image_url}")
 
-                        async with client.stream('GET', image_url) as response:
-                            if response.status_code != 200:
-                                logger.warning(f"⚠️ Failed to download image {idx}: HTTP {response.status_code}")
-                                continue
+                        fetched = await safe_fetch_bytes(
+                            image_url, max_bytes=MAX_IMAGE_BYTES, timeout=30.0, client=client,
+                        )
+                        if not fetched.ok:
+                            logger.warning(f"⚠️ Failed to download image {idx}: HTTP {fetched.status_code}")
+                            continue
 
-                            # Generate filename
-                            original_filename = image.get("filename", f"image_{idx}")
-                            extension = format.lower() if format != "JPEG" else "jpg"
-                            filename = f"{idx:03d}_{Path(original_filename).stem}.{extension}"
-
-                            # Write directly to ZIP (no intermediate buffer)
-                            with zip_file.open(filename, 'w') as img_file:
-                                async for chunk in response.aiter_bytes(chunk_size=8192):
-                                    img_file.write(chunk)
+                        original_filename = image.get("filename") or f"image_{idx}"
+                        extension = format.lower() if format != "JPEG" else "jpg"
+                        zip_file.writestr(f"{idx:03d}_{Path(original_filename).stem}.{extension}", fetched.content)
 
                         logger.debug(f"✅ Added image {idx}/{len(images)} to ZIP")
 
@@ -778,7 +552,7 @@ async def export_document_images(
                         "quality": quality,
                         "images": [
                             {
-                                "filename": f"{idx:03d}_{Path(img.get('filename', f'image_{idx}')).stem}.{format.lower() if format != 'JPEG' else 'jpg'}",
+                                "filename": f"{idx:03d}_{Path(img.get('filename') or f'image_{idx}').stem}.{format.lower() if format != 'JPEG' else 'jpg'}",
                                 "original_filename": img.get("filename"),
                                 "page_number": img.get("page_number"),
                                 "dimensions": {
@@ -948,18 +722,14 @@ async def _resolve_segment_image_base64(request: "SegmentRequest") -> str:
     if not image_base64 and request.image_url:
         # #250 E2: caller-supplied URL fetched server-side → SSRF-guard + no redirect follow.
         try:
-            safe_url = assert_safe_url(str(request.image_url))
+            fetched = await safe_fetch_bytes(str(request.image_url), max_bytes=MAX_IMAGE_BYTES, timeout=30)
         except SSRFError:
             raise HTTPException(status_code=400, detail="image_url is not allowed")
-        try:
-            async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
-                resp = await client.get(safe_url)
-                resp.raise_for_status()
-                image_base64 = base64.b64encode(resp.content).decode()
-        except HTTPException:
-            raise
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Failed to fetch image_url: {e}")
+        if not fetched.ok:
+            raise HTTPException(status_code=400, detail=f"Failed to fetch image_url: HTTP {fetched.status_code}")
+        image_base64 = base64.b64encode(fetched.content).decode()
 
     if not image_base64:
         raise HTTPException(status_code=400, detail="Provide image_url or image_base64")

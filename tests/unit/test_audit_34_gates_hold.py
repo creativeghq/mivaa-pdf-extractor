@@ -87,7 +87,7 @@ def test_the_list_route_refuses_a_caller_with_neither_workspace_nor_cron_secret(
     is not a user. Anything else with no workspace must be refused, not served
     platform-wide."""
     body = _body(_read(RAG_ROUTES), "list_jobs")
-    assert "x-cron-secret" in body and "HTTP_403_FORBIDDEN" in body, (
+    assert "_is_cron_request(request)" in body and "HTTP_403_FORBIDDEN" in body, (
         "a caller with no workspace context and no cron secret is no longer refused, so "
         "the unfiltered branch is reachable by an ordinary token again"
     )

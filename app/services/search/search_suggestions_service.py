@@ -7,7 +7,7 @@ typo correction, and query expansion functionality.
 
 import logging
 from typing import List, Dict, Any, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from ..core.supabase_client import SupabaseClient
 from app.schemas.suggestions import (
@@ -97,7 +97,7 @@ class SearchSuggestionsService:
             
             # 4. Get popular searches if enabled
             if include_popular and len(suggestions) < limit:
-                popular = await self._get_popular_matches(query, limit - len(suggestions))
+                popular = await self._get_popular_matches(query, limit - len(suggestions), workspace_id)
                 suggestions.extend(popular)
                 if popular:
                     metadata["sources"].append("popular")
@@ -216,19 +216,33 @@ class SearchSuggestionsService:
             logger.error(f"Error getting recent user searches: {e}")
             return []
     
-    async def _get_popular_matches(self, query: str, limit: int) -> List[SearchSuggestion]:
+    async def _get_popular_matches(self, query: str, limit: int, workspace_id: str) -> List[SearchSuggestion]:
         """Get popular searches that match the query."""
         try:
-            # popular_searches is a view over search_query_tracking (30-day window), the
-            # one live search producer. The RPC this used to call read a table nothing wrote.
-            response = self.client.table("popular_searches") \
-                .select("query_text, search_count, unique_users, avg_results") \
+            # Not the `popular_searches` view: it has no workspace, so it offered one
+            # tenant's search text to another.
+            since = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+            response = self.client.table("search_query_tracking") \
+                .select("query_text, user_id, result_count") \
+                .eq("workspace_id", workspace_id) \
+                .gte("timestamp", since) \
                 .ilike("query_text", f"%{escape_like(query)}%") \
-                .order("search_count", desc=True) \
-                .limit(limit) \
+                .limit(1000) \
                 .execute()
-            
-            if response.data:
+
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            for hit in response.data or []:
+                grouped.setdefault(hit["query_text"], []).append(hit)
+            popular = [
+                {
+                    "query_text": text,
+                    "search_count": len(hits),
+                    "unique_users": len({h["user_id"] for h in hits if h.get("user_id")}),
+                    "avg_results": sum(h.get("result_count") or 0 for h in hits) / len(hits),
+                }
+                for text, hits in sorted(grouped.items(), key=lambda kv: -len(kv[1]))[:limit]
+            ]
+            if popular:
                 return [
                     SearchSuggestion(
                         id=f"popular_{i}",
@@ -243,7 +257,7 @@ class SearchSuggestionsService:
                             "avg_results": row.get("avg_results", 0)
                         }
                     )
-                    for i, row in enumerate(response.data)
+                    for i, row in enumerate(popular)
                 ]
             return []
         except Exception as e:
@@ -451,7 +465,9 @@ class SearchSuggestionsService:
         query: str,
         max_synonyms_per_term: int = 3,
         max_related_concepts: int = 5,
-        use_ai: bool = True
+        use_ai: bool = True,
+        user_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
     ) -> ExpandedQuery:
         """
         Expand query with synonyms and related terms.
@@ -490,6 +506,8 @@ class SearchSuggestionsService:
                         max_tokens=500,
                         temperature=0.3,
                         messages=[{"role": "user", "content": prompt}],
+                        user_id=user_id,
+                        workspace_id=workspace_id,
                     )
 
                     import json

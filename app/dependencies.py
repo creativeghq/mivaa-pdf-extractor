@@ -155,6 +155,21 @@ def _get_jwt_middleware() -> JWTAuthMiddleware:
     return _jwt_middleware_singleton
 
 
+async def _confine_claims(request: Request, claims: Dict[str, Any]) -> Dict[str, Any]:
+    """The claims with `workspace_id` replaced by one the caller is a verified member of.
+
+    A Supabase token without app_metadata.workspace_id carries a DEFAULT (the operator's
+    workspace), so the raw claim is never an identity. None = no verified workspace.
+    """
+    if is_trusted_service_caller(claims):
+        return claims
+    try:
+        workspace_id = str((await get_workspace_context(request, claims)).workspace_id)
+    except HTTPException:
+        workspace_id = None
+    return {**claims, "workspace_id": workspace_id}
+
+
 async def verify_internal_access(request: Request) -> Optional[Dict[str, Any]]:
     """Auth gate for routes the JWT middleware cannot cover."""
     secret = os.getenv("CRON_SECRET")
@@ -165,7 +180,7 @@ async def verify_internal_access(request: Request) -> Optional[Dict[str, Any]]:
         try:
             claims = await _get_jwt_middleware()._validate_token(auth.split(" ", 1)[1])
             if claims:
-                return claims
+                return await _confine_claims(request, claims)
         except Exception:
             pass
     raise HTTPException(status_code=401, detail="Unauthorized: internal endpoint requires a valid token or x-cron-secret")
@@ -223,6 +238,15 @@ async def get_current_user(
             except ValueError:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="X-Acting-User must be a user id")
             return {"sub": acting_id, "user_id": acting_id, "role": "authenticated", "acting_via": "service", "permissions": []}
+
+        state = getattr(request, "state", None)
+        validated = getattr(state, "workspace_id", None)
+        if (
+            validated
+            and not is_service_caller(claims)
+            and getattr(state, "auth_user_id", None) == str(claims.get("sub"))
+        ):
+            return {**claims, "workspace_id": validated}
 
         return claims
 
@@ -284,6 +308,17 @@ async def get_workspace_context(
         )
 
 
+def _is_platform_operator(sb: Any, user_id: str) -> bool:
+    """An active owner/admin of the root workspace. Raises when the lookup fails."""
+    rows = (
+        sb.table("workspace_members").select("workspace_id, workspaces!inner(is_root)")
+        .eq("user_id", user_id).eq("status", "active")
+        .in_("role", ["owner", "admin"]).eq("workspaces.is_root", True)
+        .limit(1).execute()
+    )
+    return bool(rows.data)
+
+
 async def require_workspace_capability(
     user_id: Optional[str],
     workspace_id: Optional[str],
@@ -309,18 +344,12 @@ async def require_workspace_capability(
         rows = member.data or []
         if not rows:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-        operator = (
-            sb.table("workspace_members").select("workspace_id, workspaces!inner(is_root)")
-            .eq("user_id", str(user_id)).eq("status", "active")
-            .in_("role", ["owner", "admin"]).eq("workspaces.is_root", True)
-            .limit(1).execute()
-        )
         matrix = sb.rpc("workspace_role_capability_matrix", {}).execute()
         held = capability_is_held(
             member_role=rows[0].get("role"),
             capability=capability,
             matrix_rows=matrix.data or [],
-            is_platform_operator=bool(operator.data),
+            is_platform_operator=_is_platform_operator(sb, str(user_id)),
         )
     except HTTPException:
         raise
@@ -423,7 +452,30 @@ require_image_read = require_permission("image:read")
 require_image_write = require_permission("image:write")
 
 # Admin permissions
-require_admin = require_permission("admin:all")
+async def require_admin(
+    workspace_context: WorkspaceContext = Depends(get_workspace_context),
+) -> WorkspaceContext:
+    """The platform key, or a person who is a platform operator. Fails closed."""
+    if workspace_context.has_permission("admin:all"):
+        return workspace_context
+    user_id = str(workspace_context.user_id or "")
+    try:
+        operator = bool(user_id) and _is_platform_operator(_get_supabase_client().client, user_id)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error("Operator check failed: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Could not verify permissions; refusing the operation.",
+        )
+    if not operator:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient permissions. Required: admin:all",
+        )
+    return workspace_context.model_copy(
+        update={"permissions": [*workspace_context.permissions, "admin:all"]}
+    )
 
 
 # ============================================================================
@@ -516,14 +568,17 @@ async def require_trusted_service(request: Request) -> Optional[Dict[str, Any]]:
 
 
 def _caller_workspace_or_none(claims: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The workspace a NON-trusted caller is confined to, else None (no confinement).
+    """The workspace a NON-trusted caller is confined to, or None for a trusted one.
 
-    A trusted caller is not confined — a cron sweep legitimately spans tenants.
+    An untrusted caller with no verified workspace is refused: None would mean
+    "unconfined" to every reader of this value.
     """
     if is_trusted_service_caller(claims):
         return None
     ws = claims.get("workspace_id") if claims else None
-    return str(ws) if ws else None
+    if not ws:
+        raise HTTPException(status_code=404, detail="Not found")
+    return str(ws)
 
 
 async def _assert_row_in_caller_workspace(

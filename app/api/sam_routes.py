@@ -416,7 +416,7 @@ class InpaintRequest(BaseModel):
         default="blurry, artifacts, distorted, low quality, unrealistic, cartoon, illustration, collage edges",
     )
     model: Literal["flux-fill-pro", "flux-fill-dev", "sd-inpainting"] = Field(default="flux-fill-pro")
-    job_id: str = Field(..., description="Parent generation job ID — used for Storage path")
+    job_id: str = Field(..., pattern=r"^[A-Za-z0-9_-]{1,100}$", description="Parent generation job ID — used for Storage path")
     workspace_id: Optional[str] = None
     reference_image_url: Optional[str] = Field(
         default=None,
@@ -615,10 +615,10 @@ async def generate_inpainting_prompt(request: GeneratePromptRequest, user: Dict[
         description=request.description,
     )
 
-    from app.services.core.claude_helper import tracked_claude_call
+    from app.services.core.claude_helper import tracked_claude_call_async
     from app.config import get_settings
     try:
-        message = tracked_claude_call(
+        message = await tracked_claude_call_async(
             task="sam_inpainting_prompt_generation",
             model=get_settings().anthropic_model_classification,
             max_tokens=200,

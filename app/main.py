@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Dict, Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -949,6 +949,14 @@ async def tenancy_violation_handler(request, exc: TenancyViolation):
     )
 
 
+_REPORTABLE_HEADERS = frozenset({"content-type", "content-length", "user-agent", "x-workspace-id", "x-request-id"})
+
+
+def _reportable_headers(request) -> Dict[str, str]:
+    """An allowlist: Sentry does not scrub contexts, and these carried live credentials."""
+    return {k: v for k, v in request.headers.items() if k.lower() in _REPORTABLE_HEADERS}
+
+
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request, exc: HTTPException):
     """Handle HTTP exceptions with structured error responses."""
@@ -960,9 +968,9 @@ async def http_exception_handler(request, exc: HTTPException):
                 scope.set_tag("error_type", "http_exception")
                 scope.set_tag("status_code", exc.status_code)
                 scope.set_context("request", {
-                    "url": str(request.url),
+                    "url": request.url.path,
                     "method": request.method,
-                    "headers": dict(request.headers)
+                    "headers": _reportable_headers(request)
                 })
             sentry_sdk.capture_exception(exc)
     except ImportError:
@@ -991,9 +999,9 @@ async def general_exception_handler(request, exc: Exception):
         with sentry_sdk.configure_scope() as scope:
             scope.set_tag("error_type", "unhandled_exception")
             scope.set_context("request", {
-                "url": str(request.url),
+                "url": request.url.path,
                 "method": request.method,
-                "headers": dict(request.headers)
+                "headers": _reportable_headers(request)
             })
             scope.set_context("exception", {
                 "type": type(exc).__name__,
@@ -1019,6 +1027,8 @@ async def general_exception_handler(request, exc: Exception):
 # Cache for AI service health checks (avoid hitting APIs too frequently)
 _ai_health_cache = {}
 _ai_health_cache_ttl = 3600  # 1 hour
+# /health is public and each probe is a paid call, so a forced refresh has a floor.
+_ai_health_forced_ttl = 60
 
 # Health check endpoint
 @app.get(
@@ -1031,6 +1041,7 @@ _ai_health_cache_ttl = 3600  # 1 hour
 async def health_check(force_refresh: bool = False) -> HealthResponse:
     """**🏥 UNIFIED HEALTH CHECK ENDPOINT - Single Entry Point for All Health Checks**"""
     settings = get_settings()
+    cache_ttl = _ai_health_forced_ttl if force_refresh else _ai_health_cache_ttl
 
     # Initialize service status dictionary
     services_status = {}
@@ -1084,7 +1095,7 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
             cache_key = "anthropic"
             current_time = time.time()
 
-            if not force_refresh and cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < _ai_health_cache_ttl:
+            if cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < cache_ttl:
                 # Use cached result
                 cached_status = _ai_health_cache[cache_key]["status"].copy()
                 cached_status["last_checked"] = datetime.fromtimestamp(_ai_health_cache[cache_key]["timestamp"]).isoformat()
@@ -1093,13 +1104,13 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
             else:
                 # Actually test the API with a minimal request
                 try:
-                    from app.services.core.claude_helper import tracked_claude_call
+                    from app.services.core.claude_helper import tracked_claude_call_async
                     start_time = time.time()
 
                     # Minimal test: just check if we can authenticate (~$0.000002/call)
                     # Logged via tracked_claude_call so the system-internal cost is
                     # visible alongside everything else in ai_usage_logs.
-                    response = tracked_claude_call(
+                    response = await tracked_claude_call_async(
                         task="anthropic_health_check",
                         model="claude-haiku-5-5",
                         max_tokens=1,
@@ -1163,7 +1174,7 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
             cache_key = "voyage_ai"
             current_time = time.time()
 
-            if not force_refresh and cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < _ai_health_cache_ttl:
+            if cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < cache_ttl:
                 cached_status = _ai_health_cache[cache_key]["status"].copy()
                 cached_status["last_checked"] = datetime.fromtimestamp(_ai_health_cache[cache_key]["timestamp"]).isoformat()
                 cached_status["cached"] = True
@@ -1244,7 +1255,7 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
             cache_key = "slig_endpoint"
             current_time = time.time()
 
-            if not force_refresh and cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < _ai_health_cache_ttl:
+            if cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < cache_ttl:
                 cached_status = _ai_health_cache[cache_key]["status"].copy()
                 cached_status["last_checked"] = datetime.fromtimestamp(_ai_health_cache[cache_key]["timestamp"]).isoformat()
                 cached_status["cached"] = True
@@ -1284,7 +1295,7 @@ async def health_check(force_refresh: bool = False) -> HealthResponse:
             cache_key = "paddleocr_endpoint"
             current_time = time.time()
 
-            if not force_refresh and cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < _ai_health_cache_ttl:
+            if cache_key in _ai_health_cache and (current_time - _ai_health_cache[cache_key]["timestamp"]) < cache_ttl:
                 cached_status = _ai_health_cache[cache_key]["status"].copy()
                 cached_status["last_checked"] = datetime.fromtimestamp(_ai_health_cache[cache_key]["timestamp"]).isoformat()
                 cached_status["cached"] = True
@@ -1464,7 +1475,6 @@ from app.api.embeddings import router as embeddings_router
 from app.api.monitoring_routes import router as monitoring_router
 from app.api.ai_metrics_routes import router as ai_metrics_router
 from app.api.ai_services_routes import router as ai_services_router
-from app.api.saved_searches_routes import router as saved_searches_router
 from app.api.duplicate_detection_routes import router as duplicate_detection_router
 from app.api.suggestions import router as suggestions_router
 from app.api.data_import_routes import router as data_import_router
@@ -1478,7 +1488,6 @@ from app.api.drawing_routes import router as drawing_router  # noqa: E402
 from app.api.catalog_routes import router as catalog_internal_router
 from app.api.gpu_watch_routes import router as gpu_watch_router  # noqa: E402
 from app.api.text_routes import router as text_internal_router  # noqa: E402
-from app.api.user_feedback import router as user_feedback_router
 from app.api.interior_design_routes import router as interior_design_router
 from app.api.health import router as health_router
 from app.api.chunk_quality_routes import router as chunk_quality_router
@@ -1520,7 +1529,6 @@ app.include_router(embeddings_router)
 app.include_router(monitoring_router)
 app.include_router(ai_metrics_router)
 app.include_router(ai_services_router)
-app.include_router(saved_searches_router)  # NEW: Saved searches with AI deduplication
 app.include_router(duplicate_detection_router)  # NEW: Duplicate detection and product merging (same factory only)
 app.include_router(suggestions_router)  # NEW: Search suggestions, auto-complete, trending, typo correction
 app.include_router(data_import_router)  # NEW: Data import (XML) with batch processing
@@ -1534,7 +1542,6 @@ app.include_router(drawing_router)  # Drawing geometry: scale, printed room area
 app.include_router(gpu_watch_router)
 app.include_router(catalog_internal_router)  # NEW: Catalog rasterization helper (PDF page → PNG) for presentation_catalogs
 app.include_router(text_internal_router)  # Grammar matches from the local LanguageTool server
-app.include_router(user_feedback_router)  # NEW: User feedback with AI sentiment analysis (aspect-based, trends)
 app.include_router(interior_design_router)  # NEW: Interior design generation with streaming progress
 app.include_router(chunk_quality_router)  # NEW: Chunk quality metrics and flagged content management
 app.include_router(price_monitoring_router)  # NEW: Price monitoring with Firecrawl (competitor scraping, alerts, history)
@@ -1604,7 +1611,10 @@ async def custom_redoc():
 # ============================================================================
 # SENTRY DEBUG ENDPOINT
 # ============================================================================
-@app.get("/sentry-debug", tags=["Monitoring"])
+from app.dependencies import require_admin  # noqa: E402
+
+
+@app.get("/sentry-debug", tags=["Monitoring"], dependencies=[Depends(require_admin)])
 async def trigger_sentry_error():
     """
     Debug endpoint to test Sentry error tracking integration.

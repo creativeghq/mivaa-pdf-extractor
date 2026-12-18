@@ -292,6 +292,19 @@ async def track_job(job_id: str, job_type: str, status: str, details: Dict[str, 
 
 # Job Management Endpoints
 
+def _in_memory_jobs(claims: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Tracked jobs this caller may see: all for a trusted one, else their workspace's."""
+    caller_ws = caller_workspace_or_none(claims)
+    return [
+        job for job in [*active_jobs.values(), *job_history]
+        if not caller_ws or str(job.get("workspace_id") or "") == caller_ws
+    ]
+
+
+def _in_memory_job(job_id: str, claims: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    return next((job for job in _in_memory_jobs(claims) if job["job_id"] == job_id), None)
+
+
 @router.get("/jobs", response_model=JobListResponse)
 async def list_jobs(
     status: Optional[str] = Query(None, description="Filter by job status"),
@@ -308,17 +321,9 @@ async def list_jobs(
     - **offset**: Number of jobs to skip for pagination
     """
     try:
-        # Combine active jobs and job history
-        all_jobs = list(active_jobs.values()) + job_history
-
         # A non-trusted caller sees only their own tenant's jobs. This listing
         # exposed filenames, document ids and error text platform-wide (#13 MI-4).
-        caller_ws = caller_workspace_or_none(claims)
-        if caller_ws:
-            all_jobs = [
-                j for j in all_jobs
-                if str(j.get("workspace_id") or "") == str(caller_ws)
-            ]
+        all_jobs = _in_memory_jobs(claims)
         
         # Apply filters
         filtered_jobs = all_jobs
@@ -343,25 +348,29 @@ async def list_jobs(
             page=pagination.page,
             page_size=pagination.page_size,
             status_counts={
-                "active": len(active_jobs),
-                "completed": len([j for j in job_history if j["status"] == "completed"]),
-                "failed": len([j for j in job_history if j["status"] == "failed"])
+                "active": len([j for j in all_jobs if j["job_id"] in active_jobs]),
+                "completed": len([j for j in all_jobs if j["status"] == "completed"]),
+                "failed": len([j for j in all_jobs if j["status"] == "failed"])
             },
             type_counts={}
         )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error listing jobs: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to list jobs: {str(e)}")
 
-@router.get("/jobs/statistics", response_model=Dict[str, Any], dependencies=[Depends(verify_internal_access)])
-async def get_job_statistics():
+@router.get("/jobs/statistics", response_model=Dict[str, Any])
+async def get_job_statistics(
+    claims: Optional[Dict[str, Any]] = Depends(verify_internal_access),
+):
     """
     Get comprehensive job statistics and metrics
     """
     try:
         # Calculate statistics
-        all_jobs = list(active_jobs.values()) + job_history
+        all_jobs = _in_memory_jobs(claims)
         
         # Status distribution
         status_counts = {}
@@ -383,7 +392,7 @@ async def get_job_statistics():
         ]
         
         # Average processing time for completed jobs
-        completed_jobs = [job for job in job_history if job["status"] == "completed"]
+        completed_jobs = [job for job in all_jobs if job["status"] == "completed"]
         avg_processing_time = None
         if completed_jobs:
             processing_times = []
@@ -395,10 +404,10 @@ async def get_job_statistics():
         
         statistics = JobStatistics(
             total_jobs=len(all_jobs),
-            active_jobs=len(active_jobs),
-            completed_jobs=len([j for j in job_history if j["status"] == "completed"]),
-            failed_jobs=len([j for j in job_history if j["status"] == "failed"]),
-            cancelled_jobs=len([j for j in job_history if j["status"] == "cancelled"]),
+            active_jobs=len([j for j in all_jobs if j["job_id"] in active_jobs]),
+            completed_jobs=len([j for j in all_jobs if j["status"] == "completed"]),
+            failed_jobs=len([j for j in all_jobs if j["status"] == "failed"]),
+            cancelled_jobs=len([j for j in all_jobs if j["status"] == "cancelled"]),
             status_distribution=status_counts,
             type_distribution=type_counts,
             recent_jobs_24h=len(recent_jobs),
@@ -412,6 +421,8 @@ async def get_job_statistics():
             "timestamp": datetime.utcnow().isoformat()
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error getting job statistics: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to get job statistics: {str(e)}")
@@ -452,37 +463,32 @@ async def get_job_status(
         except ValueError:
             raise HTTPException(status_code=400, detail=f"Invalid job ID format: {job_id}. Must be a valid UUID.")
 
-        # Check active jobs first
-        if job_id in active_jobs:
-            job_info = active_jobs[job_id]
-        else:
-            # Check job history
-            job_info = next((job for job in job_history if job["job_id"] == job_id), None)
+        job_info = _in_memory_job(job_id, claims)
 
-            # If not found in memory, check database
-            if not job_info:
-                from app.services.core.supabase_client import get_supabase_client
-                supabase_client = get_supabase_client()
-                query = supabase_client.client.table('background_jobs').select('*').eq('id', job_id)
-                caller_ws = caller_workspace_or_none(claims)
-                if caller_ws:
-                    query = query.eq('workspace_id', caller_ws)
-                response = query.execute()
+        # If not found in memory, check database
+        if not job_info:
+            from app.services.core.supabase_client import get_supabase_client
+            supabase_client = get_supabase_client()
+            query = supabase_client.client.table('background_jobs').select('*').eq('id', job_id)
+            caller_ws = caller_workspace_or_none(claims)
+            if caller_ws:
+                query = query.eq('workspace_id', caller_ws)
+            response = query.execute()
 
-                if response.data and len(response.data) > 0:
-                    db_job = response.data[0]
-                    # Convert database format to expected format
-                    job_info = {
-                        "job_id": db_job['id'],
-                        "job_type": "document_processing",
-                        "status": db_job['status'],
-                        "progress": db_job.get('progress', 0),
-                        "document_id": db_job.get('document_id'),
-                        "filename": db_job.get('filename'),
-                        "error": db_job.get('error'),
-                        "created_at": db_job.get('created_at'),
-                        "updated_at": db_job.get('updated_at')
-                    }
+            if response.data and len(response.data) > 0:
+                db_job = response.data[0]
+                # Convert database format to expected format
+                job_info = {
+                    "job_id": db_job['id'],
+                    "job_type": "document_processing",
+                    "status": db_job['status'],
+                    "progress": db_job.get('progress', 0),
+                    "document_id": db_job.get('document_id'),
+                    "filename": db_job.get('filename'),
+                    "error": db_job.get('error'),
+                    "created_at": db_job.get('created_at'),
+                    "updated_at": db_job.get('updated_at')
+                }
 
         if not job_info:
             raise HTTPException(status_code=404, detail=f"Job {job_id} not found")
@@ -510,33 +516,32 @@ async def get_job_status_alt(
     - **job_id**: Unique identifier for the job
     """
     try:
-        # Check active jobs first
-        if job_id in active_jobs:
-            job_info = active_jobs[job_id]
-        else:
-            # Check job history
-            job_info = next((job for job in job_history if job["job_id"] == job_id), None)
+        job_info = _in_memory_job(job_id, claims)
 
-            # If not found in memory, check database
-            if not job_info:
-                from app.services.core.supabase_client import get_supabase_client
-                supabase_client = get_supabase_client()
-                response = supabase_client.client.table('background_jobs').select('*').eq('id', job_id).execute()
+        # If not found in memory, check database
+        if not job_info:
+            from app.services.core.supabase_client import get_supabase_client
+            supabase_client = get_supabase_client()
+            query = supabase_client.client.table('background_jobs').select('*').eq('id', job_id)
+            caller_ws = caller_workspace_or_none(claims)
+            if caller_ws:
+                query = query.eq('workspace_id', caller_ws)
+            response = query.execute()
 
-                if response.data and len(response.data) > 0:
-                    db_job = response.data[0]
-                    # Convert database format to expected format
-                    job_info = {
-                        "job_id": db_job['id'],
-                        "job_type": "document_processing",
-                        "status": db_job['status'],
-                        "progress": db_job.get('progress', 0),
-                        "document_id": db_job.get('document_id'),
-                        "filename": db_job.get('filename'),
-                        "error": db_job.get('error'),
-                        "created_at": db_job.get('created_at'),
-                        "updated_at": db_job.get('updated_at')
-                    }
+            if response.data and len(response.data) > 0:
+                db_job = response.data[0]
+                # Convert database format to expected format
+                job_info = {
+                    "job_id": db_job['id'],
+                    "job_type": "document_processing",
+                    "status": db_job['status'],
+                    "progress": db_job.get('progress', 0),
+                    "document_id": db_job.get('document_id'),
+                    "filename": db_job.get('filename'),
+                    "error": db_job.get('error'),
+                    "created_at": db_job.get('created_at'),
+                    "updated_at": db_job.get('updated_at')
+                }
 
         if not job_info:
             raise HTTPException(status_code=404, detail=f"Job {job_id} not found")

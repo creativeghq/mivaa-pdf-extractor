@@ -5,13 +5,12 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-import httpx
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.dependencies import get_current_user, resolve_workspace_id
-from app.utils.ssrf_guard import assert_safe_url, SSRFError
+from app.utils.ssrf_guard import MAX_IMAGE_BYTES, SSRFError, assert_safe_url, safe_fetch_bytes
 from app.services.core.supabase_client import get_supabase_client
 
 logger = logging.getLogger(__name__)
@@ -126,9 +125,8 @@ async def generate_normal_map(
         raise HTTPException(status_code=404, detail="Material map not found")
 
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            resp = await client.get(request.albedo_url, follow_redirects=False)
-        if resp.status_code != 200:
+        resp = await safe_fetch_bytes(request.albedo_url, max_bytes=MAX_IMAGE_BYTES)
+        if not resp.ok:
             raise HTTPException(status_code=502, detail=f"Could not read the albedo ({resp.status_code})")
         normal_png = derive_normal_map(resp.content, request.strength)
     except HTTPException:

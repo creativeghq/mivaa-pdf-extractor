@@ -6,25 +6,23 @@ trending searches, typo correction, and query expansion.
 """
 
 import logging
-from typing import Optional
-from fastapi import APIRouter, HTTPException, Depends, Query as QueryParam
-from datetime import datetime, timedelta
+from fastapi import APIRouter, HTTPException, Depends
+from datetime import datetime
 
 from ..schemas.suggestions import (
     AutoCompleteRequest,
     AutoCompleteResponse,
-    TrendingSearchesResponse,
     TypoCorrectionRequest,
     TypoCorrectionResponse,
     QueryExpansionRequest,
     QueryExpansionResponse,
     SuggestionClickRequest,
-    SuggestionClickResponse,
-    TrendingSearch
+    SuggestionClickResponse
 )
 from ..services.search.search_suggestions_service import SearchSuggestionsService
 from ..services.core.supabase_client import SupabaseClient
-from ..dependencies import get_workspace_context
+from ..dependencies import get_current_user, get_workspace_context
+from ..auth.workspace_resolution import billing_user_id
 from ..schemas.auth import WorkspaceContext
 
 logger = logging.getLogger(__name__)
@@ -55,6 +53,7 @@ async def get_suggestions_service() -> SearchSuggestionsService:
 async def autocomplete(
     request: AutoCompleteRequest,
     service: SearchSuggestionsService = Depends(get_suggestions_service),
+    user: dict = Depends(get_current_user),
     # The route bound no workspace at all, and one of the sources it queries
     # (products) is tenant data - so autocomplete surfaced every tenant's
     # product names to any authenticated caller. Same shape as M3-1 (#16).
@@ -68,7 +67,7 @@ async def autocomplete(
             query=request.query,
             workspace_id=str(workspace_context.workspace_id),
             limit=request.limit,
-            user_id=request.user_id,
+            user_id=billing_user_id(user),
             session_id=request.session_id,
             include_trending=request.include_trending,
             include_recent=request.include_recent,
@@ -89,93 +88,6 @@ async def autocomplete(
         
     except Exception as e:
         logger.error(f"Auto-complete error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.get(
-    "/trending",
-    response_model=TrendingSearchesResponse,
-    summary="Get trending searches",
-    description="Get currently trending search queries"
-)
-async def get_trending_searches(
-    time_window: str = QueryParam("daily", description="Time window: hourly, daily, weekly, monthly"),
-    limit: int = QueryParam(20, ge=1, le=100, description="Maximum number of results"),
-    category: Optional[str] = QueryParam(None, description="Filter by category"),
-    min_search_count: int = QueryParam(2, ge=1, description="Minimum search count"),
-    service: SearchSuggestionsService = Depends(get_suggestions_service)
-) -> TrendingSearchesResponse:
-    """
-    Get trending search queries.
-    
-    This endpoint provides:
-    - Trending searches by time window
-    - Growth rate analysis
-    - Category filtering
-    - Unique user counts
-    """
-    try:
-        # Calculate time window
-        now = datetime.now()
-        if time_window == "hourly":
-            window_start = now - timedelta(hours=1)
-        elif time_window == "daily":
-            window_start = now - timedelta(days=1)
-        elif time_window == "weekly":
-            window_start = now - timedelta(weeks=1)
-        elif time_window == "monthly":
-            window_start = now - timedelta(days=30)
-        else:
-            window_start = now - timedelta(days=1)
-        
-        # Get trending searches from database function
-        response = supabase_client.client.rpc(
-            "calculate_trending_searches",
-            {
-                "p_time_window": time_window,
-                "p_limit": limit
-            }
-        ).execute()
-        
-        trending_searches = []
-        if response.data:
-            for row in response.data:
-                trending_searches.append(TrendingSearch(
-                    query_text=row["query_text"],
-                    search_count=row["search_count"],
-                    unique_users_count=row["unique_users"],
-                    trend_score=float(row["trend_score"]),
-                    growth_rate=float(row["growth_rate"]),
-                    time_window=time_window,
-                    category=category,
-                    metadata={}
-                ))
-        
-        # Filter by category if specified
-        if category:
-            trending_searches = [
-                ts for ts in trending_searches
-                if ts.category == category
-            ]
-        
-        # Filter by minimum search count
-        trending_searches = [
-            ts for ts in trending_searches
-            if ts.search_count >= min_search_count
-        ]
-        
-        return TrendingSearchesResponse(
-            success=True,
-            trending_searches=trending_searches,
-            total_results=len(trending_searches),
-            time_window=time_window,
-            window_start=window_start,
-            window_end=now,
-            metadata={"calculation_method": "database_function"}
-        )
-        
-    except Exception as e:
-        logger.error(f"Trending searches error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -230,7 +142,9 @@ async def check_typo_correction(
 )
 async def expand_query(
     request: QueryExpansionRequest,
-    service: SearchSuggestionsService = Depends(get_suggestions_service)
+    service: SearchSuggestionsService = Depends(get_suggestions_service),
+    user: dict = Depends(get_current_user),
+    workspace_context: WorkspaceContext = Depends(get_workspace_context),
 ) -> QueryExpansionResponse:
     """
     Expand query with synonyms and related terms.
@@ -248,7 +162,9 @@ async def expand_query(
             query=request.query,
             max_synonyms_per_term=request.max_synonyms_per_term,
             max_related_concepts=request.max_related_concepts,
-            use_ai=request.use_ai
+            use_ai=request.use_ai,
+            user_id=billing_user_id(user),
+            workspace_id=str(workspace_context.workspace_id),
         )
         
         # Generate suggested search variations
@@ -283,7 +199,8 @@ async def expand_query(
 )
 async def track_suggestion_click(
     request: SuggestionClickRequest,
-    service: SearchSuggestionsService = Depends(get_suggestions_service)
+    service: SearchSuggestionsService = Depends(get_suggestions_service),
+    user: dict = Depends(get_current_user),
 ) -> SuggestionClickResponse:
     """
     Track suggestion click for analytics.
@@ -297,7 +214,7 @@ async def track_suggestion_click(
     try:
         success = await service.track_suggestion_click(
             suggestion_id=request.suggestion_id,
-            user_id=request.user_id,
+            user_id=billing_user_id(user),
             session_id=request.session_id,
             original_query=request.original_query,
             suggestion_position=request.suggestion_position,
@@ -314,6 +231,8 @@ async def track_suggestion_click(
         else:
             raise HTTPException(status_code=500, detail="Failed to track click")
             
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Track click error: {e}")
         raise HTTPException(status_code=500, detail=str(e))

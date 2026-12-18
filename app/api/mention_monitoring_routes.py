@@ -87,11 +87,16 @@ def _brand_of(product: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _resolve_product(sb, product_id: str) -> Dict[str, Any]:
+def _resolve_product(sb, product_id: str, workspace: Optional[WorkspaceContext]) -> Dict[str, Any]:
+    """The product, within the workspace the caller is verified in (404 otherwise)."""
+    workspace_id = getattr(workspace, "workspace_id", None)
+    if not workspace_id:
+        raise HTTPException(status_code=404, detail=f"product {product_id} not found")
     prod = (
         sb.table("products")
         .select("id, name, attributes, metadata")
         .eq("id", product_id)
+        .eq("workspace_id", str(workspace_id))
         .maybe_single()
         .execute()
     )
@@ -234,8 +239,11 @@ async def track_product(
     workspace: WorkspaceContext = Depends(get_workspace_context),
 ):
     sb = get_supabase_client().client
-    product = _resolve_product(sb, product_id)
+    product = _resolve_product(sb, product_id, workspace)
     svc = get_tracked_mentions_service()
+    enrolled = svc.find_for_product(product_id)
+    if enrolled:
+        _check_owner_or_admin(sb, tracked_mention_id=enrolled["id"], user_id=current_user_id(user))
     # Pull manufacturer from product metadata for brand_hint
     metadata = product.get("metadata") or {}
     brand = _brand_of(product)
@@ -248,7 +256,7 @@ async def track_product(
     async with metered_door(
         user_id=current_user_id(user),
         workspace_id=getattr(workspace, "workspace_id", None) if workspace else None,
-        cost=MENTION_OP_CREDIT_COST["track"] if run_first else 0,
+        cost=MENTION_OP_CREDIT_COST["track"] if run_first and not enrolled else 0,
         operation_type="mention_monitoring.track",
         debit=debit_credits, refund=refund_credits,
     ) as paid:
@@ -309,16 +317,18 @@ async def refresh_product(
     product_id: str,
     body: Optional[RefreshRequest] = None,
     user: Dict[str, Any] = Depends(get_current_user),
+    workspace: WorkspaceContext = Depends(get_workspace_context),
 ):
     sb = get_supabase_client().client
     svc = get_tracked_mentions_service()
     existing = svc.find_for_product(product_id)
     if not existing:
-        product = _resolve_product(sb, product_id)
+        product = _resolve_product(sb, product_id, workspace)
         existing = await svc.find_or_create_for_product(
             product_id=product_id,
             product_name=product.get("name") or product_id,
             user_id=current_user_id(user),
+            workspace_id=str(workspace.workspace_id),
             run_first_refresh=False,
         )
     if str(existing.get("user_id")) != current_user_id(user) and not _is_admin(sb, current_user_id(user)):
@@ -450,6 +460,7 @@ async def probe_product_llm(
     product_id: str,
     body: Optional[ProbeLlmRequest] = None,
     user: Dict[str, Any] = Depends(get_current_user),
+    workspace: WorkspaceContext = Depends(get_workspace_context),
 ):
     sb = get_supabase_client().client
     svc = get_tracked_mentions_service()
@@ -459,11 +470,12 @@ async def probe_product_llm(
         existing = _check_owner_or_admin(sb, tracked_mention_id=existing["id"], user_id=current_user_id(user))
     else:
         _require_admin(user)
-        product = _resolve_product(sb, product_id)
+        product = _resolve_product(sb, product_id, workspace)
         existing = await svc.find_or_create_for_product(
             product_id=product_id,
             product_name=product.get("name") or product_id,
             user_id=current_user_id(user),
+            workspace_id=str(workspace.workspace_id),
             run_first_refresh=False,
         )
     facets = SubjectFacets.from_dict(existing.get("subject_facets") or {
@@ -557,9 +569,9 @@ async def create_tracked_mention(
     label = body.subject_label
     product_id = body.product_id
     brand = body.brand_name
-    if product_id and not label:
-        product = _resolve_product(sb, product_id)
-        label = product.get("name") or product_id
+    if product_id:
+        product = _resolve_product(sb, product_id, workspace)
+        label = label or product.get("name") or product_id
         brand = brand or _brand_of(product)
     # A brand/keyword subject with no product must carry brand_name. Deriving it from
     # the label is what the caller meant in every case: for these subject types the
@@ -568,33 +580,42 @@ async def create_tracked_mention(
         brand = label
 
     svc = get_tracked_mentions_service()
-    row = await svc.create(
-        api_key_id=None,
+    async with metered_door(
         user_id=current_user_id(user),
-        workspace_id=getattr(workspace, "workspace_id", None) if workspace else None,
-        subject_type=body.subject_type,
-        subject_label=label or (brand or "untitled"),
-        product_id=product_id,
-        brand_name=brand,
-        aliases=body.aliases,
-        auto_expand_aliases=body.auto_expand_aliases,
-        sources_enabled=body.sources_enabled,
-        source_config=body.source_config,
-        language_codes=body.language_codes,
-        country_codes=body.country_codes,
-        refresh_interval_hours=body.refresh_interval_hours,
-        recency_days=body.recency_days,
-        homepage_domain=body.homepage_domain,
-        probe_tier=(body.probe_tier or "cheap"),
-        alert_channels=body.alert_channels,
-        alert_on_spike=body.alert_on_spike,
-        alert_on_negative_sentiment=body.alert_on_negative_sentiment,
-        alert_on_new_outlet=body.alert_on_new_outlet,
-        alert_on_llm_visibility_change=body.alert_on_llm_visibility_change,
-        alert_webhook_url=body.alert_webhook_url,
-        run_first_refresh=body.run_first_refresh,
-    )
-    return {"success": True, "data": row}
+        workspace_id=getattr(workspace, "workspace_id", None),
+        cost=MENTION_OP_CREDIT_COST["track"] if body.run_first_refresh else 0,
+        operation_type="mention_monitoring.track",
+        debit=debit_credits, refund=refund_credits,
+    ) as paid:
+        row = await svc.create(
+            api_key_id=None,
+            user_id=current_user_id(user),
+            workspace_id=getattr(workspace, "workspace_id", None) if workspace else None,
+            subject_type=body.subject_type,
+            subject_label=label or (brand or "untitled"),
+            product_id=product_id,
+            brand_name=brand,
+            aliases=body.aliases,
+            auto_expand_aliases=body.auto_expand_aliases,
+            sources_enabled=body.sources_enabled,
+            source_config=body.source_config,
+            language_codes=body.language_codes,
+            country_codes=body.country_codes,
+            refresh_interval_hours=body.refresh_interval_hours,
+            recency_days=body.recency_days,
+            homepage_domain=body.homepage_domain,
+            probe_tier=(body.probe_tier or "cheap"),
+            alert_channels=body.alert_channels,
+            alert_on_spike=body.alert_on_spike,
+            alert_on_negative_sentiment=body.alert_on_negative_sentiment,
+            alert_on_new_outlet=body.alert_on_new_outlet,
+            alert_on_llm_visibility_change=body.alert_on_llm_visibility_change,
+            alert_webhook_url=body.alert_webhook_url,
+            run_first_refresh=body.run_first_refresh,
+        )
+        if not row:
+            paid.refund("enrolment produced no tracked mention")
+    return {"success": True, "credits_debited": paid.charged, "data": row}
 
 
 @router.get("/track/{tracked_mention_id}")
@@ -1048,7 +1069,9 @@ async def cron_refresh(
             ores = sb.table("tracked_mentions").select("id, workspace_id, user_id").in_("id", ids).execute()
             owner_by_id = {o["id"]: o for o in (ores.data or [])}
         except Exception as e:
-            logger.warning(f"mention-cron: owner lookup failed (metering fails open): {e}")
+            logger.error(f"mention-cron: owner lookup failed — refusing to refresh unmetered: {e}")
+            return {"success": False, "error": "owner_lookup_failed", "due_count": len(due),
+                    "processed": 0, "succeeded": 0, "failed": 0, "results": []}
     for row in due:
         owner = owner_by_id.get(row["id"], {})
         # Meter the owner BEFORE the paid discovery refresh. Registered cron_key

@@ -94,6 +94,6 @@ async def metered_door(
     )
     try:
         yield work
-    except Exception:
+    except BaseException:
         work.refund("the operation raised")
         raise

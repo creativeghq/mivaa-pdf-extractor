@@ -215,7 +215,8 @@ def test_job_readers_confine_a_non_trusted_caller(path: str):
     """Despite the /api/jobs path these are not admin-only. Without a workspace
     filter they returned another tenant's filenames, document ids and errors."""
     body = _strip_comments(_route(ADMIN, path))
-    assert ("caller_workspace_or_none" in body) or ("assert_job_readable" in body), (
+    gates = ("caller_workspace_or_none", "assert_job_readable", "_in_memory_jobs(claims)")
+    assert any(gate in body for gate in gates), (
         f"{path} reads jobs with no tenant confinement — verify_internal_access admits "
         "any valid platform token, so this is readable by any authenticated user"
     )

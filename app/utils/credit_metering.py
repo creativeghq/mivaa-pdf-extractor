@@ -7,6 +7,8 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
+from app.auth.workspace_resolution import is_service_caller
+
 logger = logging.getLogger(__name__)
 
 
@@ -25,10 +27,15 @@ def _workspace_id(user: Optional[Dict[str, Any]]) -> Optional[str]:
 
 
 async def meter_operation(user: Optional[Dict[str, Any]], service_name: str, operation_type: str) -> float:
-    """Debit credits up-front. Returns credits debited (0.0 if none). 402 on insufficient."""
+    """Debit credits up-front and return them. Fails closed: no debit, no paid work.
+
+    0.0 only for the platform key, whose edge caller has already debited the user.
+    """
+    if is_service_caller(user or {}):
+        return 0.0
     uid = _user_id(user)
     if not uid:
-        return 0.0
+        raise HTTPException(status_code=401, detail="No payer for a paid operation")
     try:
         from app.services.integrations.credits_integration_service import get_credits_service
         res = await get_credits_service().debit_credits_for_external_service(
@@ -36,17 +43,19 @@ async def meter_operation(user: Optional[Dict[str, Any]], service_name: str, ope
             service_name=service_name, units=1, metadata={"endpoint": operation_type},
         )
         if not res.get("success"):
-            err = str(res.get("error") or "").lower()
-            if "insufficient" in err or res.get("credits_required"):
+            reason = str(res.get("unbilled_reason") or "").lower()
+            if reason == "below_quantum":
+                return 0.0
+            if "insufficient" in f"{reason} {res.get('error') or ''}".lower():
                 raise HTTPException(status_code=402, detail="Insufficient credits")
-            logger.warning("metering non-fatal for %s: %s", service_name, res.get("error"))
-            return 0.0
+            logger.error("metering refused %s: %s", service_name, res.get("error"))
+            raise HTTPException(status_code=503, detail="Could not charge credits; nothing was run")
         return float(res.get("credits_debited") or 0.0)
     except HTTPException:
         raise
     except Exception as e:
-        logger.warning("metering skipped (infra) for %s: %s", service_name, e)
-        return 0.0
+        logger.error("metering failed for %s: %s", service_name, e)
+        raise HTTPException(status_code=503, detail="Could not charge credits; nothing was run")
 
 
 def refund_operation(user: Optional[Dict[str, Any]], credits: float, operation_type: str) -> None:

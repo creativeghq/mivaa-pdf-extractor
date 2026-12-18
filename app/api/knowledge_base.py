@@ -13,10 +13,10 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 from app.services.core.supabase_client import SupabaseClient
-from app.auth.workspace_resolution import billing_user_id
+from app.auth.workspace_resolution import billing_user_id, is_service_caller
 from app.services.embeddings.real_embeddings_service import RealEmbeddingsService
 from app.schemas.api_responses import KBHealthResponse
-from app.dependencies import get_workspace_context, WorkspaceContext, get_current_user, resolve_workspace_id
+from app.dependencies import get_workspace_context, WorkspaceContext, get_current_user, require_workspace_capability, resolve_workspace_id
 from app.services.kb.kb_access import (
     kb_query_vector,
     resolve_kb_access_scope,
@@ -72,6 +72,36 @@ def _load_own_doc(
         )
         raise HTTPException(status_code=404, detail="Document not found")
     return row
+
+
+async def _is_kb_admin(supabase_client: SupabaseClient, claims: Dict[str, Any], workspace_id: str) -> bool:
+    return await resolve_kb_caller(supabase_client, claims, "admin", workspace_id) == "admin"
+
+
+async def _assert_doc_readable(row: Dict[str, Any], claims: Dict[str, Any], supabase_client: SupabaseClient) -> None:
+    """The `kb_docs_select` rule, which the service-role client skips: an admin-level
+    category is for workspace admins only."""
+    category_id = row.get("category_id")
+    if not category_id:
+        return
+    category = (
+        supabase_client.client.table("kb_categories").select("access_level")
+        .eq("id", category_id).limit(1).execute()
+    ).data or []
+    if category and category[0].get("access_level") != "admin":
+        return
+    if not await _is_kb_admin(supabase_client, claims, str(row.get("workspace_id"))):
+        raise HTTPException(status_code=404, detail="Document not found")
+
+
+async def _assert_doc_writable(row: Dict[str, Any], claims: Dict[str, Any], supabase_client: SupabaseClient) -> None:
+    """The `kb_docs_update` / `kb_docs_delete` rule: the author or a workspace admin."""
+    await _assert_doc_readable(row, claims, supabase_client)
+    author = row.get("created_by")
+    if author and str(author) == str(billing_user_id(claims) or ""):
+        return
+    if not await _is_kb_admin(supabase_client, claims, str(row.get("workspace_id"))):
+        raise HTTPException(status_code=403, detail="Only the author or a workspace admin can change this document")
 
 
 # `_caller_is_workspace_admin` lived here until the KB derivations were unified. It
@@ -181,7 +211,7 @@ async def create_kb_document(
     workspace_id = await resolve_workspace_id(current_user, request.workspace_id)
     return await _upsert_kb_document(
         request, supabase_client, workspace_id,
-        user_id=billing_user_id(current_user),
+        claims=current_user,
     )
 
 
@@ -189,10 +219,13 @@ async def _upsert_kb_document(
     request: CreateKBDocRequest,
     supabase_client: SupabaseClient,
     workspace_id: Optional[str],
-    user_id: Optional[str] = None,
+    claims: Dict[str, Any],
 ) -> KBDocResponse:
     """Create-or-update a KB doc against an ALREADY-RESOLVED workspace_id."""
+    user_id = billing_user_id(claims)
     try:
+        if not is_service_caller(claims):
+            await require_workspace_capability(user_id, workspace_id, "workspace.read")
         if request.price_doc_type is not None and request.price_doc_type not in PRICE_DOC_TYPES:
             raise HTTPException(
                 status_code=400,
@@ -201,7 +234,7 @@ async def _upsert_kb_document(
 
         existing_query = (
             supabase_client.client.table("kb_docs")
-            .select("id, content, title, summary, category_id")
+            .select("id, content, title, summary, category_id, created_by, workspace_id")
             .eq("workspace_id", workspace_id)
             .eq("title", request.title)
         )
@@ -213,6 +246,7 @@ async def _upsert_kb_document(
 
         if existing.data:
             existing_doc = existing.data[0]
+            await _assert_doc_writable(existing_doc, claims, supabase_client)
             content_changed = existing_doc.get("content") != request.content
             update_payload: Dict[str, Any] = {
                 "content": request.content,
@@ -288,6 +322,7 @@ async def _upsert_kb_document(
 
         doc_data = {
             "workspace_id": workspace_id,
+            "created_by": user_id,
             "title": request.title,
             "content": request.content,
             "content_markdown": request.content_markdown,
@@ -332,10 +367,13 @@ async def get_kb_document(
     doc_id: str,
     supabase_client: SupabaseClient = Depends(),
     ctx: WorkspaceContext = Depends(get_workspace_context),
+    claims: Dict[str, Any] = Depends(get_current_user),
 ) -> KBDocResponse:
     """Get a knowledge base document by ID."""
     try:
-        return KBDocResponse(**_load_own_doc(doc_id, ctx, supabase_client))
+        doc = _load_own_doc(doc_id, ctx, supabase_client)
+        await _assert_doc_readable(doc, claims, supabase_client)
+        return KBDocResponse(**doc)
     except HTTPException:
         raise  # 404 from the ownership check — never repackage it as a 500
     except Exception as e:
@@ -354,11 +392,13 @@ async def update_kb_document(
     request: UpdateKBDocRequest,
     supabase_client: SupabaseClient = Depends(),
     ctx: WorkspaceContext = Depends(get_workspace_context),
+    claims: Dict[str, Any] = Depends(get_current_user),
 ) -> KBDocResponse:
     """Update a knowledge base document."""
     try:
         # Get current document — and prove this workspace owns it before editing.
         current_doc = _load_own_doc(doc_id, ctx, supabase_client)
+        await _assert_doc_writable(current_doc, claims, supabase_client)
 
         # Check if content changed OR embedding is missing/pending/failed
         force_regenerate = bool(
@@ -454,10 +494,12 @@ async def delete_kb_document(
     doc_id: str,
     supabase_client: SupabaseClient = Depends(),
     ctx: WorkspaceContext = Depends(get_workspace_context),
+    claims: Dict[str, Any] = Depends(get_current_user),
 ) -> None:
     """Delete a knowledge base document."""
     try:
-        _load_own_doc(doc_id, ctx, supabase_client)
+        doc = _load_own_doc(doc_id, ctx, supabase_client)
+        await _assert_doc_writable(doc, claims, supabase_client)
         supabase_client.client.table("kb_docs").delete()\
             .eq("id", doc_id)\
             .eq("workspace_id", str(ctx.workspace_id))\
@@ -521,7 +563,7 @@ async def create_kb_document_from_pdf(
         # `workspace_id` here is already the resolved value from the top of this route.
         return await _upsert_kb_document(
             create_request, supabase_client, workspace_id,
-            user_id=billing_user_id(current_user),
+            claims=current_user,
         )
 
     except HTTPException:
@@ -739,6 +781,7 @@ async def attach_document_to_product(
     request: AttachProductRequest,
     supabase_client: SupabaseClient = Depends(),
     ctx: WorkspaceContext = Depends(get_workspace_context),
+    claims: Dict[str, Any] = Depends(get_current_user),
 ) -> AttachmentResponse:
     """Attach a document to a product."""
     _assert_own_workspace(ctx, request.workspace_id)
@@ -751,7 +794,7 @@ async def attach_document_to_product(
         # Verify both ends belong to the caller's workspace before writing the edge.
         _require_uuid(request.document_id)
         _require_uuid(request.product_id)
-        _load_own_doc(request.document_id, ctx, supabase_client)
+        await _assert_doc_readable(_load_own_doc(request.document_id, ctx, supabase_client), claims, supabase_client)
 
         product = supabase_client.client.table("products").select("id")\
             .eq("id", request.product_id)\
@@ -825,6 +868,7 @@ async def get_product_documents(
     product_id: str,
     supabase_client: SupabaseClient = Depends(),
     ctx: WorkspaceContext = Depends(get_workspace_context),
+    claims: Dict[str, Any] = Depends(get_current_user),
 ) -> List[KBDocResponse]:
     """Get all documents attached to a product."""
     _require_uuid(product_id)
@@ -865,7 +909,15 @@ async def get_product_documents(
             .eq("workspace_id", workspace_id)\
             .execute()
 
-        return [KBDocResponse(**doc) for doc in result.data or []]
+        docs = result.data or []
+        if not await _is_kb_admin(supabase_client, claims, workspace_id):
+            restricted = supabase_client.client.table("kb_categories").select("id")\
+                .eq("workspace_id", workspace_id)\
+                .eq("access_level", "admin")\
+                .execute()
+            hidden = {c["id"] for c in restricted.data or []}
+            docs = [d for d in docs if d.get("category_id") not in hidden]
+        return [KBDocResponse(**doc) for doc in docs]
 
     except HTTPException:
         raise

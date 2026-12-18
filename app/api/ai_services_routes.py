@@ -261,6 +261,8 @@ async def classify_document(
             "credits_debited": paid.charged,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Classification failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -302,6 +304,8 @@ async def classify_batch(
             "credits_debited": paid.charged,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Batch classification failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -343,6 +347,8 @@ async def detect_boundaries(
             "credits_debited": paid.charged,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Boundary detection failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -389,6 +395,8 @@ async def group_by_product(
             "credits_debited": paid.charged,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Product grouping failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -427,6 +435,8 @@ async def validate_product(
             "credits_debited": paid.charged,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Product validation failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -466,6 +476,8 @@ async def consensus_validate(
             "credits_debited": paid.charged,
         }
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Consensus validation failed: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))

@@ -21,6 +21,7 @@ GUARD_DEPS = {
     "get_optional_workspace_context",
     "require_admin",
     "verify_internal_access",
+    "require_trusted_service",
 }
 
 # Routes that legitimately read a caller-supplied workspace_id with none of the above.

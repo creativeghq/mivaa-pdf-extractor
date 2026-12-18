@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -52,6 +53,13 @@ async def canonicalize(req: CanonicalizeRequest, current_user: dict = Depends(ge
     # Bind the caller-supplied workspace to the authenticated identity (invariant 1).
     workspace_id = await resolve_workspace_id(current_user, req.workspace_id)
     supabase = get_supabase_client()
+    if req.product_id:
+        owned = await asyncio.to_thread(
+            lambda: supabase.client.table("products").select("id")
+            .eq("id", req.product_id).eq("workspace_id", workspace_id).limit(1).execute()
+        )
+        if not owned.data:
+            raise HTTPException(status_code=404, detail="product not found")
     try:
         result = await canonicalize_product_attributes(
             supabase,

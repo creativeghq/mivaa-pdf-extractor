@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from urllib.parse import urljoin, urlparse
@@ -23,9 +24,11 @@ def _ip_is_blocked(ip_str: str) -> bool:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return True  # unparseable → block
+    ip = getattr(ip, "ipv4_mapped", None) or ip
     # 169.254.169.254 is link-local (covered by is_link_local) but call it out explicitly.
     return (
-        ip.is_private
+        not ip.is_global
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
@@ -138,7 +141,7 @@ async def safe_fetch_bytes(
     try:
         current = url
         for _hop in range(max_redirects + 1):
-            assert_safe_url(current, allow_schemes=allow_schemes)
+            await asyncio.to_thread(assert_safe_url, current, allow_schemes=allow_schemes)
 
             async with client.stream(
                 "GET",

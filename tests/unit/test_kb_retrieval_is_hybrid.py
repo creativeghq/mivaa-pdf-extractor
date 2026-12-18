@@ -11,7 +11,7 @@ def _read(path: Path) -> str:
 
 def _kb_docs_branch(src: str) -> str:
     start = src.index('if "kb_docs" in request.search_types:')
-    end = src.index('branch_status["kb_docs"] = ', start)
+    end = src.index('branch_status["kb_docs"] = f"failed', start)
     return src[start:end]
 
 

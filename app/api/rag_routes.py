@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 import gc
+import hmac
 import json
 from app.services.embeddings.embedding_deferral import EmbeddingDeferred, defer_embeddings, embeddings_deferred
 from datetime import datetime
@@ -41,7 +42,7 @@ from app.schemas.api_responses import (
     CheckpointListResponse, RelevancyListResponse, StatsResponse,
     AITrackingResponse, StuckJobsResponse, DocumentContentResponse,
 )
-from app.dependencies import current_user_id, get_current_user, get_optional_workspace_context, get_workspace_context, require_workspace_capability, resolve_workspace_id, verify_internal_access
+from app.dependencies import get_current_user, get_optional_workspace_context, get_workspace_context, require_admin, require_workspace_capability, resolve_workspace_id, verify_internal_access
 from app.utils.untrusted_content import as_untrusted_data
 from app.utils.pdf_bounds import PdfBoundsError, assert_page_count
 # NOTE: `authorize_rag_workspace` is imported at the BOTTOM of this module, not here.
@@ -80,11 +81,15 @@ def _fail_job_terminally(job_id: str, reason: str, *, source: str) -> None:
         logger.error("Could not append terminal stage_history for %s: %s", job_id, e)
 
 
+def _is_cron_request(request: Request) -> bool:
+    expected = (os.getenv("CRON_SECRET") or "").strip()
+    presented = (request.headers.get("x-cron-secret") or "").strip()
+    return bool(expected) and hmac.compare_digest(presented.encode(), expected.encode())
+
+
 async def _authorize_rag_resource(request: Request, workspace_context) -> Optional[str]:
     """Return the workspace owning the job/document this route acts on, or None for cron."""
-    cron_secret_header = (request.headers.get("x-cron-secret") or "").strip()
-    expected_cron_secret = (os.getenv("CRON_SECRET") or "").strip()
-    if expected_cron_secret and cron_secret_header == expected_cron_secret:
+    if _is_cron_request(request):
         return None
 
     if workspace_context is None:
@@ -2054,7 +2059,7 @@ async def list_jobs(
         caller_workspace = getattr(workspace_context, "workspace_id", None)
         if caller_workspace:
             query = query.eq('workspace_id', caller_workspace)
-        elif not (request.headers.get("x-cron-secret") or "").strip():
+        elif not _is_cron_request(request):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="A workspace context is required to list jobs.",
@@ -2087,6 +2092,8 @@ async def list_jobs(
             "offset": offset
         })
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to list jobs: {e}", exc_info=True)
         raise HTTPException(
@@ -2550,7 +2557,7 @@ async def get_embeddings(
         )
 
 
-@router.get("/relevancies", responses={200: {"model": RelevancyListResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/relevancies", responses={200: {"model": RelevancyListResponse}}, dependencies=[Depends(require_rag_resource_access)])
 async def get_relevancies(
     document_id: Optional[str] = Query(None, description="Filter by document ID"),
     limit: int = Query(100, ge=1, le=1000, description="Maximum number of relevancies to return"),
@@ -4786,6 +4793,15 @@ async def process_document_with_discovery(
             logger.warning(f"Heartbeat shutdown raised: {hb_err}")
 
 
+def _raise_if_answer_failed(result: Dict[str, Any]) -> None:
+    """A failed answer is an error; only "nothing matched" may come back empty."""
+    if result.get("success") is False and not result.get("no_matches"):
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"The question could not be answered: {str(result.get('error') or 'unknown error')[:200]}",
+        )
+
+
 @router.post("/query", response_model=QueryResponse)
 async def query_documents(
     request: QueryRequest,
@@ -4806,8 +4822,10 @@ async def query_documents(
             max_results=request.top_k,
             similarity_threshold=request.similarity_threshold,
             enable_reranking=request.enable_reranking,
-            query_type="factual"
+            query_type="factual",
+            user_id=billing_user_id(claims),
         )
+        _raise_if_answer_failed(result)
 
         processing_time = (datetime.utcnow() - start_time).total_seconds()
 
@@ -4863,8 +4881,10 @@ async def chat_with_documents(
             workspace_id=request.workspace_id,
             max_results=request.top_k,
             query_type="conversational",
-            conversation_context=conversation_context
+            conversation_context=conversation_context,
+            user_id=billing_user_id(claims),
         )
+        _raise_if_answer_failed(result)
 
         processing_time = (datetime.utcnow() - start_time).total_seconds()
 
@@ -5047,7 +5067,7 @@ async def search_documents(
         search_prompt_service = SearchPromptService(
             supabase_client=supabase_client.client,
             workspace_id=request.workspace_id,
-            user_id=current_user_id(claims),
+            user_id=billing_user_id(claims),
         )
         ProductRelationshipService(supabase_client=supabase_client.client)
 
@@ -5290,6 +5310,7 @@ async def search_documents(
             tracker = get_search_tracker()
             asyncio.create_task(tracker.track_query(
                 workspace_id=request.workspace_id,
+                user_id=billing_user_id(claims),
                 query_text=request.query,
                 query_metadata=parsed_filters or None,
                 search_type=strategy,
@@ -5349,7 +5370,7 @@ async def search_documents(
             detail=f"Search processing failed: {str(e)}"
         )
 
-@router.get("/documents/documents/{document_id}/content", responses={200: {"model": DocumentContentResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/documents/documents/{document_id}/content", responses={200: {"model": DocumentContentResponse}}, dependencies=[Depends(require_rag_resource_access)])
 async def get_document_content(
     document_id: str,
     include_chunks: bool = Query(True, description="Include document chunks"),
@@ -5627,7 +5648,7 @@ async def get_workspace_statistics(
 
 
 
-@router.get("/job/{job_id}/ai-tracking", responses={200: {"model": AITrackingResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/job/{job_id}/ai-tracking", responses={200: {"model": AITrackingResponse}}, dependencies=[Depends(require_rag_resource_access)])
 async def get_job_ai_tracking(job_id: str):
     """Get detailed AI model tracking information for a job."""
     try:
@@ -5668,7 +5689,7 @@ async def get_job_ai_tracking(job_id: str):
         )
 
 
-@router.get("/job/{job_id}/ai-tracking/stage/{stage}", responses={200: {"model": AITrackingResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/job/{job_id}/ai-tracking/stage/{stage}", responses={200: {"model": AITrackingResponse}}, dependencies=[Depends(require_rag_resource_access)])
 async def get_job_ai_tracking_by_stage(job_id: str, stage: str):
     """
     Get AI model tracking information for a specific processing stage.
@@ -5716,7 +5737,7 @@ async def get_job_ai_tracking_by_stage(job_id: str, stage: str):
         )
 
 
-@router.get("/job/{job_id}/ai-tracking/model/{model_name}", responses={200: {"model": AITrackingResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/job/{job_id}/ai-tracking/model/{model_name}", responses={200: {"model": AITrackingResponse}}, dependencies=[Depends(require_rag_resource_access)])
 async def get_job_ai_tracking_by_model(job_id: str, model_name: str):
     """
     Get AI model tracking information for a specific AI model.
@@ -5783,7 +5804,7 @@ async def get_job_ai_tracking_by_model(job_id: str, model_name: str):
         )
 
 
-@router.get("/admin/stuck-jobs/analyze/{job_id}", responses={200: {"model": StuckJobsResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/admin/stuck-jobs/analyze/{job_id}", responses={200: {"model": StuckJobsResponse}}, dependencies=[Depends(require_rag_resource_access)])
 async def analyze_stuck_job(job_id: str):
     """Analyze a stuck job to determine root cause and get recommendations."""
     try:
@@ -5797,7 +5818,7 @@ async def analyze_stuck_job(job_id: str):
         )
 
 
-@router.get("/admin/stuck-jobs/statistics", responses={200: {"model": StuckJobsResponse}}, dependencies=[Depends(verify_internal_access)])
+@router.get("/admin/stuck-jobs/statistics", responses={200: {"model": StuckJobsResponse}}, dependencies=[Depends(require_admin)])
 async def get_stuck_job_statistics():
     """
     Get overall statistics about stuck jobs.
@@ -6230,6 +6251,9 @@ async def search_knowledge_base(
                     search_config={"weights": text_query_source_weights()},
                 )
 
+                if failure := search_failure(product_results):
+                    raise RuntimeError(failure)
+
                 # Extract products from results
                 if product_results and product_results.get('results'):
                     for result in product_results['results']:
@@ -6268,6 +6292,7 @@ async def search_knowledge_base(
                 query_embedding = await _query_embedding_1024()
                 if not query_embedding:
                     logger.warning("   ⚠️ Entity search skipped — query embedding unavailable")
+                    branch_status["entities"] = "failed: query embedding unavailable"
                 else:
                     entity_rpc_args: Dict[str, Any] = {
                         "query_embedding": query_embedding,
@@ -6328,6 +6353,7 @@ async def search_knowledge_base(
                 query_embedding = await _query_embedding_1024()
                 if not query_embedding:
                     logger.warning("   ⚠️ Chunk search skipped — query embedding unavailable")
+                    branch_status["chunks"] = "failed: query embedding unavailable"
                 else:
                     chunk_rpc_args: Dict[str, Any] = {
                         "query_embedding": query_embedding,
@@ -6482,7 +6508,9 @@ async def search_knowledge_base(
                 # Shared with the `chunks` branch above — same vector, one API call.
                 query_embedding = await _query_embedding_1024()
 
-                if query_embedding:
+                if not query_embedding:
+                    branch_status["kb_docs"] = "failed: query embedding unavailable"
+                else:
                     rpc_args: Dict[str, Any] = {
                         "query_embedding": query_embedding,
                         # The lexical channel. kb_hybrid_doc_chunks runs an English/Greek

@@ -1439,12 +1439,14 @@ async def extract_entities(
         from app.services.discovery.document_entity_service import DocumentEntityService
 
         logger.info(f"🔗 Matching entities for document {request.document_id}")
-        entity_service = DocumentEntityService()
+        entity_service = DocumentEntityService(get_supabase_client())
         result = await entity_service.match_entities_to_products(
             document_id=request.document_id,
             workspace_id=request.workspace_id
         )
 
+        if result.get('error'):
+            raise HTTPException(status_code=502, detail="Entity matching failed")
         relationships = result.get('relationships_created', 0)
         entities = result.get('entities_processed', 0)
         logger.info(f"✅ Entity matching complete: {relationships} relationships, {entities} entities")
@@ -1508,13 +1510,15 @@ async def generate_entity_embeddings(
         from app.services.discovery.document_entity_service import DocumentEntityService
 
         logger.info(f"🎨 Generating entity embeddings for document {request.document_id}")
-        entity_service = DocumentEntityService()
+        entity_service = DocumentEntityService(get_supabase_client())
         result = await entity_service.generate_entity_embeddings(
             document_id=request.document_id,
             workspace_id=request.workspace_id
         )
 
-        created = result.get('embeddings_created', 0)
+        if result.get('error'):
+            raise HTTPException(status_code=502, detail="Entity embedding generation failed")
+        created = result.get('embeddings_generated', 0)
         processed = result.get('entities_processed', 0)
         logger.info(f"✅ Entity embeddings complete: {created} created for {processed} entities")
 

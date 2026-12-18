@@ -16,7 +16,7 @@ from app.services.products.product_creation_service import ProductCreationServic
 from app.services.core.supabase_client import SupabaseClient
 from app.schemas.api_responses import ServiceHealthResponse
 from app.services.integrations.data_import_service import DataImportService
-from app.auth.workspace_resolution import SERVICE_SUBJECT
+from app.auth.workspace_resolution import SERVICE_SUBJECT, billing_user_id
 from app.dependencies import get_workspace_context, get_current_user, require_workspace_capability, resolve_workspace_id
 from app.middleware.jwt_auth import WorkspaceContext
 
@@ -32,6 +32,10 @@ router = APIRouter(prefix="/api/products", tags=["Products"])
 # Voyage understanding + 4 aspect vectors), which is what actually costs money.
 CREATE_MANUAL_BASE_CREDITS = 1
 CREATE_MANUAL_IMAGE_CREDITS = 1
+
+# One Haiku call per product, and the array length is the bill.
+BATCH_CATEGORIZE_CREDITS = 1
+BATCH_CATEGORIZE_MAX = 500
 
 
 # ============================================================================
@@ -331,14 +335,20 @@ async def create_products_from_layout(
         )
 
 
+def _is_root_workspace(supabase, workspace_id) -> bool:
+    """The operator's own workspace is not billed, as in `create_manual_product`."""
+    row = supabase.table("workspaces").select("is_root").eq("id", workspace_id).limit(1).execute()
+    return bool(row.data and row.data[0].get("is_root"))
+
+
 class BatchCategorizeRequest(BaseModel):
     workspace_id: str = Field(..., description="UUID of the workspace to process")
     only_uncategorized: bool = Field(
         default=True,
         description="If True, only process products without a material_category"
     )
-    limit: Optional[int] = Field(
-        default=200,
+    limit: int = Field(
+        default=200, ge=1, le=BATCH_CATEGORIZE_MAX,
         description="Maximum number of products to process in one run"
     )
 
@@ -364,6 +374,11 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
     """
     # Bind the caller-supplied workspace to the authenticated identity (invariant 1).
     workspace_id = await resolve_workspace_id(current_user, request.workspace_id)
+    user_id = billing_user_id(current_user)
+    if user_id:
+        await require_workspace_capability(user_id, workspace_id, "workspace.manage")
+    debited = 0
+    settled = False
     try:
         from app.api.pdf_processing.stage_4_products import _classify_product
         supabase_client = SupabaseClient()
@@ -381,10 +396,7 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
             # Filter: metadata->material_category is null or missing
             query = query.or_("metadata->material_category.is.null,metadata->>material_category.eq.")
 
-        if request.limit:
-            query = query.limit(request.limit)
-
-        result = query.execute()
+        result = await asyncio.to_thread(query.limit(request.limit).execute)
         products = result.data or []
         total_found = len(products)
 
@@ -398,6 +410,15 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
                 results=[],
                 message="No products found matching criteria",
             )
+
+        if user_id and not await asyncio.to_thread(_is_root_workspace, supabase, workspace_id):
+            cost = total_found * BATCH_CATEGORIZE_CREDITS
+            if not debit_credits(
+                user_id=user_id, amount=cost,
+                operation_type="product.batch_categorize", workspace_id=workspace_id,
+            ):
+                raise HTTPException(status_code=402, detail="Insufficient credits")
+            debited = cost
 
         categorized = 0
         failed = 0
@@ -417,6 +438,8 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
                         name=p.get("name") or "",
                         description=p.get("description") or "",
                         existing_category=existing_cat,
+                        workspace_id=workspace_id,
+                        product_id=p["id"],
                     )
                     if not classification:
                         return {"id": p["id"], "name": p.get("name"), "status": "skipped", "reason": "no classification returned"}
@@ -427,6 +450,7 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
                         .from_("products")
                         .update({"metadata": updated_meta})
                         .eq("id", p["id"])
+                        .eq("workspace_id", workspace_id)
                         .execute()
                     )
                     if hasattr(update_result, "error") and update_result.error:
@@ -452,6 +476,13 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
                 else:
                     skipped += 1
 
+        settled = True
+        if debited and categorized < total_found:
+            refund_credits(
+                user_id=user_id, amount=(total_found - categorized) * BATCH_CATEGORIZE_CREDITS,
+                operation_type="product.batch_categorize", workspace_id=workspace_id,
+            )
+
         return BatchCategorizeResponse(
             success=True,
             total_found=total_found,
@@ -462,7 +493,14 @@ async def batch_categorize_products(request: BatchCategorizeRequest, current_use
             message=f"Processed {total_found} products: {categorized} categorized, {skipped} skipped, {failed} failed",
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
+        if debited and not settled:
+            refund_credits(
+                user_id=user_id, amount=debited,
+                operation_type="product.batch_categorize", workspace_id=workspace_id,
+            )
         logger.error(f"Batch categorization failed: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -1580,30 +1580,23 @@ async def search_via_rss_feeds(
         failure: Optional[str] = None
         try:
             # Pentest #250 E5/E6: user-supplied RSS feed URL — block SSRF to internal hosts.
-            from app.utils.ssrf_guard import assert_safe_url, SSRFError
+            from app.utils.ssrf_guard import SSRFError, safe_fetch_bytes
             try:
-                assert_safe_url(url)
+                fetched = await safe_fetch_bytes(
+                    url, max_bytes=_RSS_MAX_BYTES, timeout=15.0, allow_schemes=("http", "https"),
+                    headers={"User-Agent": "MaterialKAI-JobBot/1.0"},
+                )
             except SSRFError as _e:
                 logger.warning(f"rss feed blocked (ssrf): {url} — {_e}")
                 # Not a healthy empty poll. Recorded as a failure below.
                 failure = f"ssrf_blocked: {str(_e)[:120]}"
                 return out
-            async with httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0)) as client:
-                resp = await client.get(url, headers={"User-Agent": "MaterialKAI-JobBot/1.0"}, follow_redirects=False)
-                resp.raise_for_status()
-                # Size cap: the SSRF guard vets WHERE we fetch from, not HOW
-                # MUCH comes back. An 8 MiB ceiling is far above any real job
-                # feed and stops one hostile response exhausting the worker.
-                raw = resp.content[:_RSS_MAX_BYTES]
-                if len(resp.content) > _RSS_MAX_BYTES:
-                    logger.warning(
-                        f"job-search rss: {url} returned {len(resp.content)} bytes, "
-                        f"truncated to {_RSS_MAX_BYTES}"
-                    )
-                body = raw.decode(resp.encoding or "utf-8", errors="replace")
+            if not fetched.ok:
+                failure = f"http_{fetched.status_code}"
+                return out
 
             try:
-                root = _ET.fromstring(body)
+                root = _ET.fromstring(fetched.content)
             except _ET.ParseError as pe:
                 logger.warning(f"job-search rss parse failed for {url}: {pe}")
                 failure = f"parse_error: {str(pe)[:120]}"

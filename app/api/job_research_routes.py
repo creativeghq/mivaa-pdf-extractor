@@ -148,7 +148,7 @@ async def create_tracked_job(
     debit_amount = costs.JOB_OP_CREDIT_COST.get("refresh", 5) if body.run_first_refresh else 0
     async with metered_door(
         user_id=str(user.get("sub")),
-        workspace_id=str(workspace.id) if workspace else None,
+        workspace_id=str(workspace.workspace_id) if workspace else None,
         cost=debit_amount,
         operation_type="job_research.refresh",
         debit=costs.debit_credits, refund=costs.refund_credits,
@@ -157,7 +157,7 @@ async def create_tracked_job(
         try:
             row = await svc.create(
                 owner_user_id=str(user.get("sub")),
-                workspace_id=str(workspace.id) if workspace else None,
+                workspace_id=str(workspace.workspace_id) if workspace else None,
                 **body.model_dump(exclude_none=True),
             )
         except ValueError as e:

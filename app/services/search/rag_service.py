@@ -1885,7 +1885,6 @@ class RAGService:
         """
         try:
             import base64
-            import requests
             from io import BytesIO
             from PIL import Image
 
@@ -1907,11 +1906,10 @@ class RAGService:
 
             if image_url:
                 # image_url comes straight from the request body, so it is user-influenced:
-                # validate the target and refuse to follow redirects, or a permitted host can
-                # 302 into link-local metadata (invariant 7).
-                from app.utils.ssrf_guard import assert_safe_url, SSRFError
+                # the guarded fetch checks every hop and caps the body (invariant 7).
+                from app.utils.ssrf_guard import MAX_IMAGE_BYTES, SSRFError, safe_fetch_bytes
                 try:
-                    assert_safe_url(image_url)
+                    fetched = await safe_fetch_bytes(image_url, max_bytes=MAX_IMAGE_BYTES)
                 except SSRFError as _se:
                     return {
                         "results": [],
@@ -1919,8 +1917,7 @@ class RAGService:
                         "total_results": 0,
                         "processing_time": time.time() - start_time
                     }
-                response = requests.get(image_url, timeout=30, allow_redirects=False)
-                image = Image.open(BytesIO(response.content))
+                image = Image.open(BytesIO(fetched.content))
             else:
                 image_data = base64.b64decode(normalize_base64_image(image_base64))
                 image = Image.open(BytesIO(image_data))
@@ -2226,7 +2223,8 @@ class RAGService:
         max_results: int = 5,
         enable_reranking: bool = True,
         conversation_context: Optional[List[Dict[str, str]]] = None,
-        metadata_filters: Optional[Dict[str, Any]] = None
+        metadata_filters: Optional[Dict[str, Any]] = None,
+        user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Advanced RAG query with Claude 4.5 and conversation context support.
@@ -2279,6 +2277,7 @@ class RAGService:
             if not filtered_chunks:
                 return {
                     "success": False,
+                    "no_matches": True,
                     "error": "No relevant content found matching the query"
                 }
 
@@ -2328,6 +2327,8 @@ class RAGService:
                 model="claude-opus-5-5",
                 max_tokens=4096,
                 messages=[{"role": "user", "content": prompt}],
+                user_id=user_id,
+                workspace_id=workspace_id,
                 confidence_score=confidence,
                 confidence_breakdown={
                     "retrieval_quality": avg_score,

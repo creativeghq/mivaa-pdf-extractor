@@ -708,8 +708,9 @@ async def add_url_only(
 )
 async def list_url_only_for_product(
     product_id: str,
-    user: Dict[str, Any] = Depends(get_current_user),
+    workspace: WorkspaceContext = Depends(get_workspace_context),
 ):
+    _resolve_product_context(get_supabase_client().client, product_id, workspace.workspace_id)
     service = get_tracked_queries_service()
     rows = await service.list_url_only_for_product(product_id)
     return {"success": True, "data": rows}
@@ -1037,28 +1038,29 @@ async def submit_classifier_correction(
     if not body.tracked_query_history_id:
         raise HTTPException(status_code=400, detail="tracked_query_history_id required")
     sb = get_supabase_client().client
-    snapshot: Dict[str, Any] = {}
-    try:
-        ph = sb.table("tracked_query_price_history").select(
-            "tracked_query_id, retailer_name, product_url, product_title, match_kind"
-        ).eq("id", body.tracked_query_history_id).maybe_single().execute()
-        row = (ph.data if ph else None) or {}
-        tq = sb.table("tracked_queries").select("query_facets").eq(
-            "id", row.get("tracked_query_id") or ""
+    ph = sb.table("tracked_query_price_history").select(
+        "tracked_query_id, retailer_name, product_url, product_title, match_kind"
+    ).eq("id", body.tracked_query_history_id).maybe_single().execute()
+    row = (ph.data if ph else None) or {}
+    tq_row: Dict[str, Any] = {}
+    if row.get("tracked_query_id"):
+        tq = sb.table("tracked_queries").select("user_id, query_facets").eq(
+            "id", row["tracked_query_id"]
         ).maybe_single().execute()
         tq_row = (tq.data if tq else None) or {}
-        snapshot = {
-            "tracked_query_id": row.get("tracked_query_id"),
-            "tracked_query_history_id": body.tracked_query_history_id,
-            "retailer_name": row.get("retailer_name"),
-            "product_url": row.get("product_url"),
-            "product_title": row.get("product_title"),
-            "original_match_kind": row.get("match_kind"),
-            "query_facets": tq_row.get("query_facets"),
-            "page_facets": {"product_name": row.get("product_title")},
-        }
-    except Exception as e:
-        logger.warning(f"correction snapshot fetch failed: {e}")
+    if not tq_row:
+        raise HTTPException(status_code=404, detail="history row not found")
+    _enforce_tracked_query_owner(tq_row, user_id=current_user_id(user), sb=sb)
+    snapshot = {
+        "tracked_query_id": row.get("tracked_query_id"),
+        "tracked_query_history_id": body.tracked_query_history_id,
+        "retailer_name": row.get("retailer_name"),
+        "product_url": row.get("product_url"),
+        "product_title": row.get("product_title"),
+        "original_match_kind": row.get("match_kind"),
+        "query_facets": tq_row.get("query_facets"),
+        "page_facets": {"product_name": row.get("product_title")},
+    }
 
     try:
         sb.table("match_corrections").insert({

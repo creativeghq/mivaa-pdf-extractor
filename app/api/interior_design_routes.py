@@ -494,7 +494,7 @@ async def process_generation_background(job_id: str, request: InteriorRequest, m
                             request.image, replicate_token, max_retries=3,
                             room_type=request.room_type, style=request.style,
                         )
-                    except Exception:
+                    except BaseException:
                         # Paid upstream produced no result — refund the pre-debit.
                         refund_operation(
                             {"user_id": request.user_id, "workspace_id": request.workspace_id},
@@ -760,7 +760,7 @@ async def derive_product_pbr_maps(
         )
     image_bytes = fetched.content
 
-    maps = derive_pbr_maps(image_bytes)
+    maps = await asyncio.to_thread(derive_pbr_maps, image_bytes)
     if not maps:
         return {"success": False, "error": "source image could not be decoded", "pbr_maps": None}
 

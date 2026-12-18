@@ -7,7 +7,6 @@ import base64
 import logging
 from typing import Any, Dict, List, Optional
 
-import httpx
 
 from app.services.pdf.embedded_image_format import sniff_media_type
 from app.models.vision_analysis import (
@@ -23,7 +22,7 @@ from app.services.images.vision_provider import VisionProvider
 from app.services.core.supabase_client import get_supabase_client
 from app.services.embeddings.real_embeddings_service import RealEmbeddingsService
 from app.services.embeddings.vecs_service import get_vecs_service
-from app.utils.ssrf_guard import SSRFError, assert_safe_url
+from app.utils.ssrf_guard import SSRFError, safe_fetch_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -112,26 +111,16 @@ async def _fetch_image_bytes(image_url: str) -> Optional[bytes]:
     made a blocked fetch indistinguishable from "no image".
     """
     try:
-        safe_url = assert_safe_url(image_url)
+        fetched = await safe_fetch_bytes(image_url, max_bytes=_MAX_IMAGE_BYTES, allow_schemes=("http", "https"))
     except SSRFError as e:
         # Logged, not silent: "the URL was refused" and "the image is missing" need
         # different fixes, and both used to arrive as None.
         logger.warning("understanding backfill: refusing %s — %s", image_url, e)
         return None
-    try:
-        # follow_redirects=False is load-bearing: the guard checked the host it was
-        # given, and a redirect moves the request to one nothing checked.
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False) as client:
-            resp = await client.get(safe_url)
-            if resp.status_code != 200:
-                return None
-            body = resp.content
-            if len(body) > _MAX_IMAGE_BYTES:
-                logger.warning("understanding backfill: %s exceeded the size cap", image_url)
-                return None
-            return body
-    except Exception:
+    except Exception as e:
+        logger.warning("understanding backfill: %s could not be fetched — %s", image_url, e)
         return None
+    return fetched.content if fetched.ok else None
 
 
 async def _analyze_one(

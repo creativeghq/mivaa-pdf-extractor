@@ -48,6 +48,7 @@ MAX_TOTAL_RESULTS = 80
 # news cycle while staying within DataForSEO's freshness window. Sonar maps
 # this to its "month" recency filter automatically.
 PERPLEXITY_RECENCY_DAYS = 30
+_RSS_MAX_BYTES = 8 * 1024 * 1024
 RSS_RECENCY_DAYS = 30
 NEWS_RECENCY_DAYS = 30
 
@@ -586,19 +587,16 @@ class MentionSearchService:
         async def _fetch(feed_url: str) -> List[MentionHit]:
             try:
                 # Pentest #250 E5/E6: user-supplied RSS feed URL — block SSRF to internal hosts.
-                from app.utils.ssrf_guard import assert_safe_url
-                assert_safe_url(feed_url)
-                async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-                    resp = await client.get(feed_url)
-                    resp.raise_for_status()
-                    body = resp.text
+                from app.utils.ssrf_guard import safe_fetch_bytes
+                fetched = await safe_fetch_bytes(
+                    feed_url, max_bytes=_RSS_MAX_BYTES, timeout=10.0, allow_schemes=("http", "https"),
+                )
+                if not fetched.ok:
+                    raise RuntimeError(f"HTTP {fetched.status_code}")
+                root = ET.fromstring(fetched.content)
             except Exception as e:
-                logger.debug(f"rss: fetch {feed_url} failed: {e}")
-                return []
-            try:
-                root = ET.fromstring(body)
-            except Exception:
-                return []
+                logger.warning(f"rss: {feed_url} failed: {e}")
+                raise
             out: List[MentionHit] = []
             ns = {"atom": "http://www.w3.org/2005/Atom"}
             host = domain_of(feed_url)
@@ -650,6 +648,9 @@ class MentionSearchService:
             return out
 
         results = await asyncio.gather(*[_fetch(f) for f in feeds[:20]], return_exceptions=True)
+        failed = [r for r in results if isinstance(r, BaseException)]
+        if len(failed) == len(results):
+            raise RuntimeError(f"every RSS feed failed ({len(failed)}): {str(failed[0])[:160]}")
         hits: List[MentionHit] = []
         for r in results:
             if isinstance(r, list):

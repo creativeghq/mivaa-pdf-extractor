@@ -6,7 +6,7 @@ Visual similarity alone does NOT constitute a duplicate.
 """
 
 import logging
-from typing import List, Optional
+from typing import List, Literal, Optional
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel, Field
 
@@ -14,7 +14,7 @@ from app.services.core.supabase_client import SupabaseClient
 from app.services.search.duplicate_detection_service import DuplicateDetectionService
 from app.services.products.product_merge_service import ProductMergeService
 from app.schemas.api_responses import DuplicateDetectionResponse, StatusResponse, MergeResponse, MergeHistoryResponse
-from app.dependencies import get_supabase_client
+from app.dependencies import get_supabase_client, require_workspace_capability
 from app.middleware.jwt_auth import get_current_workspace_context, WorkspaceContext
 
 logger = logging.getLogger(__name__)
@@ -30,6 +30,22 @@ def _reconcile_ws(ctx: WorkspaceContext, body_ws) -> None:
     ctx_ws = getattr(ctx, "workspace_id", None)
     if not ctx_ws or not body_ws or str(ctx_ws) != str(body_ws):
         raise HTTPException(status_code=403, detail="workspace_id does not match your session")
+
+
+def _actor(ctx: WorkspaceContext, body_user_id: Optional[str]) -> str:
+    """Who did it: the token's user; only the platform key may name somebody else."""
+    if body_user_id and "admin:all" in (ctx.permissions or []):
+        return body_user_id
+    return str(ctx.user_id)
+
+
+async def _require_catalogue_admin(ctx: WorkspaceContext, workspace_id) -> None:
+    """Merging and deleting products is for the workspace's owners and admins, as the
+    `products` row policies have it; any member passes `_reconcile_ws`."""
+    _reconcile_ws(ctx, workspace_id)
+    if "admin:all" in (ctx.permissions or []):
+        return
+    await require_workspace_capability(ctx.user_id, str(workspace_id), "workspace.manage")
 
 
 # ============================================================================
@@ -68,7 +84,7 @@ class MergeProductsRequest(BaseModel):
     target_product_id: str = Field(..., description="Product to keep (merge into)")
     source_product_ids: List[str] = Field(..., description="Products to merge (will be deleted)")
     workspace_id: str = Field(..., description="Workspace ID")
-    user_id: str = Field(..., description="User performing the merge")
+    user_id: Optional[str] = Field(None, description="Read only from the platform key. User performing the merge")
     merge_strategy: str = Field(
         default="manual",
         description="Merge strategy: 'manual', 'auto', or 'suggested'"
@@ -82,14 +98,14 @@ class MergeProductsRequest(BaseModel):
 class UndoMergeRequest(BaseModel):
     """Request to undo a product merge."""
     history_id: str = Field(..., description="Merge history ID to undo")
-    user_id: str = Field(..., description="User performing the undo")
+    user_id: Optional[str] = Field(None, description="Read only from the platform key. User performing the undo")
 
 
 class UpdateDuplicateStatusRequest(BaseModel):
     """Request to update duplicate detection status."""
     cache_id: str = Field(..., description="Duplicate cache ID")
-    status: str = Field(..., description="New status: 'pending', 'reviewed', 'merged', 'dismissed'")
-    user_id: str = Field(..., description="User updating the status")
+    status: Literal["pending", "reviewed", "merged", "dismissed"] = Field(..., description="New status: 'pending', 'reviewed', 'merged', 'dismissed'")
+    user_id: Optional[str] = Field(None, description="Read only from the platform key. User updating the status")
 
 
 # ============================================================================
@@ -173,7 +189,7 @@ async def batch_detect_duplicates(
     Returns:
         List of duplicate pairs with similarity scores
     """
-    _reconcile_ws(workspace, request.workspace_id)
+    await _require_catalogue_admin(workspace, request.workspace_id)
     try:
         logger.info(
             f"Starting batch duplicate detection for workspace {request.workspace_id} "
@@ -259,12 +275,12 @@ async def update_duplicate_status(
         .eq('id', request.cache_id).limit(1).execute()
     if not _row.data:
         raise HTTPException(status_code=404, detail="Duplicate record not found")
-    _reconcile_ws(workspace, _row.data[0].get('workspace_id'))
+    await _require_catalogue_admin(workspace, _row.data[0].get('workspace_id'))
     try:
         success = await service.update_duplicate_status(
             cache_id=request.cache_id,
             status=request.status,
-            user_id=request.user_id
+            user_id=_actor(workspace, request.user_id)
         )
         
         if success:
@@ -275,6 +291,8 @@ async def update_duplicate_status(
         else:
             raise HTTPException(status_code=500, detail="Failed to update status")
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error updating duplicate status: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -298,7 +316,7 @@ async def merge_products(
     Returns:
         Merge result with history ID and updated product
     """
-    _reconcile_ws(workspace, request.workspace_id)
+    await _require_catalogue_admin(workspace, request.workspace_id)
     try:
         logger.info(
             f"Merging {len(request.source_product_ids)} products into {request.target_product_id}"
@@ -308,7 +326,7 @@ async def merge_products(
             target_product_id=request.target_product_id,
             source_product_ids=request.source_product_ids,
             workspace_id=request.workspace_id,
-            user_id=request.user_id,
+            user_id=_actor(workspace, request.user_id),
             merge_strategy=request.merge_strategy,
             merge_reason=request.merge_reason
         )
@@ -321,6 +339,8 @@ async def merge_products(
                 detail=result.get('error', 'Merge failed')
             )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error merging products: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -339,7 +359,7 @@ async def drop_product(
     workspace: WorkspaceContext = Depends(get_current_workspace_context),
 ):
     """Remove a product and keep its text on the document; refused while anything commercial uses it."""
-    _reconcile_ws(workspace, request.workspace_id)
+    await _require_catalogue_admin(workspace, request.workspace_id)
     try:
         return await service.drop_product(request.product_id, request.workspace_id)
     except ValueError:
@@ -367,13 +387,13 @@ async def undo_merge(
         .eq('id', request.history_id).limit(1).execute()
     if not _row.data:
         raise HTTPException(status_code=404, detail="Merge record not found")
-    _reconcile_ws(workspace, _row.data[0].get('workspace_id'))
+    await _require_catalogue_admin(workspace, _row.data[0].get('workspace_id'))
     try:
         logger.info(f"Undoing merge {request.history_id}")
         
         result = await service.undo_merge(
             history_id=request.history_id,
-            user_id=request.user_id
+            user_id=_actor(workspace, request.user_id)
         )
         
         if result.get('success'):
@@ -384,6 +404,8 @@ async def undo_merge(
                 detail=result.get('error', 'Undo failed')
             )
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error undoing merge: {e}")
         raise HTTPException(status_code=500, detail=str(e))

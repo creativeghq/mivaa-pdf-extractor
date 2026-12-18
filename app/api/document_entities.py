@@ -5,9 +5,14 @@ from typing import Dict, Any, Optional, List
 from fastapi import APIRouter, HTTPException, Depends, status, Query
 from pydantic import BaseModel
 
-from app.dependencies import get_current_user, resolve_workspace_id
-from app.services.discovery.document_entity_service import DocumentEntityService
-from app.services.core.supabase_client import SupabaseClient
+from app.dependencies import (
+    assert_product_in_workspace,
+    get_current_user,
+    get_supabase_client,
+    get_workspace_context,
+    resolve_workspace_id,
+)
+from app.schemas.auth import WorkspaceContext
 
 logger = logging.getLogger(__name__)
 
@@ -24,12 +29,12 @@ class DocumentEntityResponse(BaseModel):
     entity_type: str
     name: str
     description: Optional[str] = None
-    page_range: List[int]
+    page_range: Optional[List[int]] = None
     factory_name: Optional[str] = None
     factory_group: Optional[str] = None
     manufacturer: Optional[str] = None
-    metadata: Dict[str, Any] = {}
-    created_at: str
+    metadata: Optional[Dict[str, Any]] = None
+    created_at: Optional[str] = None
 
     class Config:
         schema_extra = {
@@ -60,9 +65,9 @@ class ProductDocumentRelationshipResponse(BaseModel):
     product_id: str
     document_entity_id: str
     relationship_type: str
-    relevance_score: float
-    metadata: Dict[str, Any] = {}
-    created_at: str
+    relevance_score: Optional[float] = None
+    metadata: Optional[Dict[str, Any]] = None
+    created_at: Optional[str] = None
 
     class Config:
         schema_extra = {
@@ -82,18 +87,16 @@ class ProductDocumentRelationshipResponse(BaseModel):
 
 
 # ============================================================================
-# Dependency Injection
-# ============================================================================
-
-def get_document_entity_service() -> DocumentEntityService:
-    """Get DocumentEntityService instance."""
-    supabase = SupabaseClient()
-    return DocumentEntityService(supabase.client)
-
-
-# ============================================================================
 # API Endpoints
 # ============================================================================
+
+def _failed(what: str, error: Exception) -> HTTPException:
+    logger.error("Error getting %s: %s", what, error)
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=f"Failed to get {what}",
+    )
+
 
 @router.get("/", response_model=List[DocumentEntityResponse])
 async def get_document_entities(
@@ -101,183 +104,99 @@ async def get_document_entities(
     entity_type: Optional[str] = Query(None, description="Filter by entity type (certificate, logo, specification, etc.)"),
     factory_name: Optional[str] = Query(None, description="Filter by factory name"),
     factory_group: Optional[str] = Query(None, description="Filter by factory group"),
-    limit: int = Query(100, description="Maximum number of entities to return"),
-    offset: int = Query(0, description="Number of entities to skip"),
-    service: DocumentEntityService = Depends(get_document_entity_service), current_user: dict = Depends(get_current_user)
+    limit: int = Query(100, ge=1, le=1000, description="Maximum number of entities to return"),
+    offset: int = Query(0, ge=0, description="Number of entities to skip"),
+    supabase=Depends(get_supabase_client),
+    current_user: dict = Depends(get_current_user),
 ):
     """Get all document entities for a workspace."""
-    # Bind the caller-supplied workspace to the authenticated identity (invariant 1).
     workspace_id = await resolve_workspace_id(current_user, workspace_id)
     try:
-        # Build query
-        query = service.supabase.client.table("document_entities")\
-            .select("*")\
-            .eq("workspace_id", workspace_id)
-        
-        if entity_type:
-            query = query.eq("entity_type", entity_type)
-        
-        if factory_name:
-            query = query.eq("factory_name", factory_name)
-        
-        if factory_group:
-            query = query.eq("factory_group", factory_group)
-        
-        # Apply pagination
-        query = query.range(offset, offset + limit - 1)
-        
-        result = query.execute()
-        
-        if not result.data:
-            return []
-        
-        return result.data
-    
+        query = supabase.client.table("document_entities").select("*").eq("workspace_id", workspace_id)
+        for column, value in (
+            ("entity_type", entity_type), ("factory_name", factory_name), ("factory_group", factory_group),
+        ):
+            if value:
+                query = query.eq(column, value)
+        return query.order("id").range(offset, offset + limit - 1).execute().data or []
     except Exception as e:
-        logger.error(f"Error getting document entities: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get document entities: {str(e)}"
-        )
+        raise _failed("document entities", e)
 
 
 @router.get("/{entity_id}", response_model=DocumentEntityResponse)
 async def get_document_entity(
     entity_id: str,
-    service: DocumentEntityService = Depends(get_document_entity_service)
+    supabase=Depends(get_supabase_client),
+    ctx: WorkspaceContext = Depends(get_workspace_context),
 ):
     """Get a specific document entity by ID."""
     try:
-        result = service.supabase.client.table("document_entities")\
-            .select("*")\
-            .eq("id", entity_id)\
-            .execute()
-        
-        if not result.data or len(result.data) == 0:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Document entity {entity_id} not found"
-            )
-        
-        return result.data[0]
-    
-    except HTTPException:
-        raise
+        rows = (
+            supabase.client.table("document_entities").select("*")
+            .eq("id", entity_id).eq("workspace_id", ctx.workspace_id).limit(1).execute()
+        ).data
     except Exception as e:
-        logger.error(f"Error getting document entity: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get document entity: {str(e)}"
-        )
+        raise _failed("document entity", e)
+    if not rows:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Document entity not found")
+    return rows[0]
 
 
 @router.get("/product/{product_id}", response_model=List[DocumentEntityResponse])
 async def get_entities_for_product(
     product_id: str,
     entity_type: Optional[str] = Query(None, description="Filter by entity type"),
-    service: DocumentEntityService = Depends(get_document_entity_service)
+    supabase=Depends(get_supabase_client),
+    ctx: WorkspaceContext = Depends(get_workspace_context),
 ):
-    """
-    Get all document entities linked to a specific product.
-    
-    Example agentic query: "Get certifications for product NOVA"
-    → First get product ID for NOVA, then:
-    → GET /api/document-entities/product/{product_id}?entity_type=certificate
-    """
+    """Get all document entities linked to a specific product."""
+    await assert_product_in_workspace(product_id, {"workspace_id": ctx.workspace_id})
     try:
-        entities = await service.get_entities_for_product(
-            product_id=product_id,
-            entity_type=entity_type
+        query = (
+            supabase.client.table("product_document_relationships")
+            .select("document_entities!inner(*)")
+            .eq("product_id", product_id)
+            .eq("document_entities.workspace_id", ctx.workspace_id)
         )
-        
-        # Convert to response format
-        response = []
-        for entity in entities:
-            response.append({
-                "entity_type": entity.entity_type,
-                "name": entity.name,
-                "description": entity.description,
-                "page_range": entity.page_range,
-                "factory_name": entity.factory_name,
-                "factory_group": entity.factory_group,
-                "manufacturer": entity.manufacturer,
-                "metadata": entity.metadata or {}
-            })
-        
-        return response
-    
+        if entity_type:
+            query = query.eq("document_entities.entity_type", entity_type)
+        return [row["document_entities"] for row in (query.execute().data or [])]
     except Exception as e:
-        logger.error(f"Error getting entities for product: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get entities for product: {str(e)}"
-        )
+        raise _failed("entities for product", e)
 
 
 @router.get("/factory/{factory_name}", response_model=List[DocumentEntityResponse])
 async def get_entities_by_factory(
     factory_name: str,
     entity_type: Optional[str] = Query(None, description="Filter by entity type"),
-    service: DocumentEntityService = Depends(get_document_entity_service)
+    supabase=Depends(get_supabase_client),
+    ctx: WorkspaceContext = Depends(get_workspace_context),
 ):
-    """
-    Get all document entities for a specific factory.
-    
-    Example agentic query: "Get all certifications for Castellón Factory"
-    → GET /api/document-entities/factory/Castellón Factory?entity_type=certificate
-    """
+    """Get all document entities for a specific factory."""
     try:
-        entities = await service.get_entities_by_factory(
-            factory_name=factory_name,
-            entity_type=entity_type
+        query = (
+            supabase.client.table("document_entities").select("*")
+            .eq("factory_name", factory_name).eq("workspace_id", ctx.workspace_id)
         )
-        
-        # Convert to response format
-        response = []
-        for entity in entities:
-            response.append({
-                "entity_type": entity.entity_type,
-                "name": entity.name,
-                "description": entity.description,
-                "page_range": entity.page_range,
-                "factory_name": entity.factory_name,
-                "factory_group": entity.factory_group,
-                "manufacturer": entity.manufacturer,
-                "metadata": entity.metadata or {}
-            })
-        
-        return response
-    
+        if entity_type:
+            query = query.eq("entity_type", entity_type)
+        return query.execute().data or []
     except Exception as e:
-        logger.error(f"Error getting entities by factory: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get entities by factory: {str(e)}"
-        )
+        raise _failed("entities by factory", e)
 
 
 @router.get("/relationships/product/{product_id}", response_model=List[ProductDocumentRelationshipResponse])
 async def get_product_document_relationships(
     product_id: str,
-    service: DocumentEntityService = Depends(get_document_entity_service)
+    supabase=Depends(get_supabase_client),
+    ctx: WorkspaceContext = Depends(get_workspace_context),
 ):
     """Get all document entity relationships for a specific product."""
+    await assert_product_in_workspace(product_id, {"workspace_id": ctx.workspace_id})
     try:
-        result = service.supabase.client.table("product_document_relationships")\
-            .select("*")\
-            .eq("product_id", product_id)\
-            .execute()
-        
-        if not result.data:
-            return []
-        
-        return result.data
-    
+        return (
+            supabase.client.table("product_document_relationships").select("*")
+            .eq("product_id", product_id).execute()
+        ).data or []
     except Exception as e:
-        logger.error(f"Error getting product-document relationships: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to get product-document relationships: {str(e)}"
-        )
-
-
+        raise _failed("product-document relationships", e)

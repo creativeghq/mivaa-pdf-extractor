@@ -137,8 +137,8 @@ CREDIT_COST = {
 def _owned_project(sb, project_id: str, user_id: str) -> Dict[str, Any]:
     """Fetch a project row and assert it's owned by the calling api_key's user.
     Returns the row dict. Raises 404 (not 403) on miss so we don't leak existence."""
-    r = sb.table("projects").select("*").eq("id", project_id).eq("user_id", user_id).maybeSingle().execute()
-    if not r.data:
+    r = sb.table("projects").select("*").eq("id", project_id).eq("user_id", user_id).maybe_single().execute()
+    if not r or not r.data:
         raise HTTPException(status_code=404, detail="project not found")
     return r.data
 
@@ -378,8 +378,8 @@ async def delete_room(
     """
     sb = get_supabase_client().client
     # Ownership check: room must belong to a project owned by the api_key user
-    r = sb.table("project_rooms").select("project_id").eq("id", room_id).maybeSingle().execute()
-    if not r.data:
+    r = sb.table("project_rooms").select("project_id").eq("id", room_id).maybe_single().execute()
+    if not r or not r.data:
         raise HTTPException(status_code=404, detail="room not found")
     _owned_project(sb, r.data["project_id"], ctx.user_id or "")
     sb.table("project_rooms").delete().eq("id", room_id).execute()
@@ -452,8 +452,8 @@ async def create_task(
     # Subtasks inherit room from parent.
     room_id = body.room_id
     if body.parent_task_id:
-        pr = sb.table("project_tasks").select("room_id, project_id").eq("id", body.parent_task_id).maybeSingle().execute()
-        if not pr.data or pr.data.get("project_id") != project_id:
+        pr = sb.table("project_tasks").select("room_id, project_id").eq("id", body.parent_task_id).maybe_single().execute()
+        if not pr or not pr.data or pr.data.get("project_id") != project_id:
             raise HTTPException(status_code=400, detail="parent_task_id is not in this project")
         room_id = pr.data.get("room_id")
 
@@ -487,8 +487,8 @@ async def update_task(
     Credits: 0
     """
     sb = get_supabase_client().client
-    tr = sb.table("project_tasks").select("project_id").eq("id", task_id).maybeSingle().execute()
-    if not tr.data:
+    tr = sb.table("project_tasks").select("project_id").eq("id", task_id).maybe_single().execute()
+    if not tr or not tr.data:
         raise HTTPException(status_code=404, detail="task not found")
     _owned_project(sb, tr.data["project_id"], ctx.user_id or "")
     updates = body.model_dump(exclude_unset=True)
@@ -506,8 +506,8 @@ async def delete_task(
 ):
     """Credits: 0"""
     sb = get_supabase_client().client
-    tr = sb.table("project_tasks").select("project_id").eq("id", task_id).maybeSingle().execute()
-    if not tr.data:
+    tr = sb.table("project_tasks").select("project_id").eq("id", task_id).maybe_single().execute()
+    if not tr or not tr.data:
         raise HTTPException(status_code=404, detail="task not found")
     _owned_project(sb, tr.data["project_id"], ctx.user_id or "")
     sb.table("project_tasks").delete().eq("id", task_id).execute()
@@ -630,8 +630,8 @@ async def revoke_collaborator(
     Credits: 0
     """
     sb = get_supabase_client().client
-    cr = sb.table("project_collaborators").select("project_id").eq("id", collaborator_id).maybeSingle().execute()
-    if not cr.data:
+    cr = sb.table("project_collaborators").select("project_id").eq("id", collaborator_id).maybe_single().execute()
+    if not cr or not cr.data:
         raise HTTPException(status_code=404, detail="collaborator not found")
     _owned_project(sb, cr.data["project_id"], ctx.user_id or "")
     from datetime import datetime, timezone
@@ -691,11 +691,12 @@ def _send_invite_email(
     import os
     import httpx
 
-    pr = sb.table("projects").select("name").eq("id", project_id).maybeSingle().execute()
-    project_name = (pr.data or {}).get("name") or "a project"
+    pr = sb.table("projects").select("name").eq("id", project_id).maybe_single().execute()
+    project_name = ((pr and pr.data) or {}).get("name") or "a project"
     # auth.users is not exposed via PostgREST → read display name from user_profiles instead.
-    pur = sb.table("user_profiles").select("email,full_name").eq("user_id", inviter_user_id).maybeSingle().execute()
-    inviter_name = (pur.data or {}).get("full_name") or (pur.data or {}).get("email") or "Your collaborator"
+    pur = sb.table("user_profiles").select("email,full_name").eq("user_id", inviter_user_id).maybe_single().execute()
+    inviter = (pur and pur.data) or {}
+    inviter_name = inviter.get("full_name") or inviter.get("email") or "Your collaborator"
 
     app_url = (os.getenv("PUBLIC_APP_URL") or "https://app.materialshub.gr").rstrip("/")
     invite_url = f"{app_url}/projects/invite/{share_token}"

@@ -42,12 +42,6 @@ _EMBEDDING_MODULES = [
     _APP / "services" / "embeddings" / "page_embedding_service.py",
 ]
 
-#: `SearchDeduplicationService` is deliberately absent. It embeds a query only to
-#: compare it against OTHER queries in its own dedup cache — it never touches a VECS
-#: collection, so it is not in the same latent space at all. If that ever changes it
-#: belongs in the list above.
-_KNOWN_NON_COLLECTION_EMBEDDER = "search_deduplication_service.py"
-
 
 def _executable_source(path: Path, text: str | None = None) -> str:
     """Module source with comments and DOCSTRINGS stripped — but other strings kept."""
