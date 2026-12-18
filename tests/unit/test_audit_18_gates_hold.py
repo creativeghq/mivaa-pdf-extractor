@@ -183,15 +183,20 @@ def test_the_bridge_validates_its_platform_url_before_it_can_carry_a_credential(
 # M5-8 — HTTP 200 from DataForSEO is not success
 # ───────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("path", [MENTION_SEARCH, DFS_CLIENT], ids=lambda p: p.name)
-def test_dataforseo_callers_validate_the_envelope(path: Path):
+def test_dataforseo_callers_validate_the_envelope():
     """A rejected task returns 200 with a non-20000 body code and an empty `tasks`
     walk, which every caller recorded as a clean zero-hit search. Found and fixed
-    independently four times before it became one validator."""
-    src = _strip_comments(_read(path))
+    independently four times before it became one validator. Callers now reach
+    DataForSEO only through the unified client, so the check lives there once."""
+    src = _strip_comments(_read(DFS_CLIENT))
     assert "dataforseo_envelope" in src, (
-        f"{path.name} consumes a DataForSEO response without checking the envelope. "
+        "the unified client consumes a DataForSEO response without checking the envelope. "
         "raise_for_status()/status_code only clears the HTTP layer."
+    )
+    mention = _strip_comments(_read(MENTION_SEARCH))
+    assert "get_dataforseo_client" in mention and "raise_for_status" not in mention.split(
+        "_search_dataforseo_news")[1].split("async def ")[0], (
+        "mention news no longer goes through the unified client's envelope check"
     )
 
 

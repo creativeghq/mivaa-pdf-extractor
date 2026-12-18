@@ -37,11 +37,32 @@ _LLM_COUNTRY_FAMILIES = frozenset({"chat_gpt", "perplexity"})
 #: and every path here issues exactly one, so a per-endpoint table would be a second
 #: source of truth for a number the response already reports as `cost`.
 _DFS_CALL_CREDITS = 1
+DFS_CALL_CREDITS = _DFS_CALL_CREDITS
 
 
 def log_operation_slug(operation: str) -> str:
     """`serp.organic.live.advanced` -> `serp_organic_live_advanced`, for the ledger."""
     return (operation or "call").replace(".", "_").replace("/", "_")[:60]
+
+
+def priced_by_caller(
+    attribution: Optional[CostAttribution], *, module_slug: str,
+) -> CostAttribution:
+    """Attribution for a call whose credits the calling operation already took (a route door
+    or a per-run reservation): logged under `module_slug`, never debited a second time."""
+    from app.modules._core.cost_logger import CostAttribution as _CoreCostAttribution
+    a = attribution
+    return _CoreCostAttribution(
+        subject_key=getattr(a, "subject_key", None) or "subject_id",
+        subject_id=getattr(a, "subject_id", None),
+        user_id=getattr(a, "user_id", None),
+        workspace_id=getattr(a, "workspace_id", None),
+        product_id=getattr(a, "product_id", None),
+        refresh_run_id=getattr(a, "refresh_run_id", None),
+        api_key_id=getattr(a, "api_key_id", None),
+        module_slug=getattr(a, "module_slug", None) or module_slug,
+        metered_upstream=True,
+    )
 
 
 def _reported_cost(data: Dict[str, Any]) -> Optional[float]:
@@ -225,6 +246,16 @@ class DataForSEOUnifiedClient:
 
     # ────────── Internal core ──────────
 
+    async def request(
+        self,
+        path: str,
+        body: Optional[List[Dict[str, Any]]] = None,
+        **kwargs: Any,
+    ) -> DataForSEOResult:
+        """Any DataForSEO endpoint by path, for a caller that builds its own task body.
+        Same debit, retry, envelope check and cost row as every named method."""
+        return await self._call(path, body, **kwargs)
+
     async def _call(
         self,
         path: str,
@@ -235,6 +266,7 @@ class DataForSEOUnifiedClient:
         log_kind: str = "labs",
         operation: str = "",
         already_billed: bool = False,
+        timeout: float = _HTTP_TIMEOUT,
     ) -> DataForSEOResult:
         """Single HTTP call with cost logging.
 
@@ -248,7 +280,8 @@ class DataForSEOUnifiedClient:
 
         # audit #14 MV-3 — invariant 10: debit BEFORE the upstream call, and do not
         # perform the work when the debit fails.
-        charged = self._charge_for_call(attribution, operation)
+        # A fetch of a queued task's result is free upstream; its task_post was the charge.
+        charged = 0 if already_billed else self._charge_for_call(attribution, operation)
         if charged is None:
             return DataForSEOResult(
                 ok=False,
@@ -263,7 +296,7 @@ class DataForSEOUnifiedClient:
         }
         start = time.time()
         try:
-            async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=timeout) as client:
                 if method == "GET":
                     resp = await client.get(url, headers=headers)
                 else:
@@ -282,7 +315,7 @@ class DataForSEOUnifiedClient:
             attempt += 1
             await asyncio.sleep(1.5 * attempt)
             try:
-                async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     if method == "GET":
                         resp = await client.get(url, headers=headers)
                     else:
@@ -304,7 +337,7 @@ class DataForSEOUnifiedClient:
             await asyncio.sleep(0.5)
             retry_start = time.time()
             try:
-                async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+                async with httpx.AsyncClient(timeout=timeout) as client:
                     if method == "GET":
                         resp = await client.get(url, headers=headers)
                     else:
@@ -355,8 +388,10 @@ class DataForSEOUnifiedClient:
                     for r in (task.get("result") or []):
                         if isinstance(r, dict) and "items" in r:
                             partial_items.extend(r.get("items") or [])
-            self._log_cost(log_kind, attribution, operation, items=len(partial_items), latency_ms=elapsed,
-                           success=False, error=envelope_reason, cost_usd=_reported_cost(data))
+            # A free poll of a task that is still queued is not an outcome; the row comes when it is.
+            if not (already_billed and serp_targeting.is_task_pending(envelope_reason)):
+                self._log_cost(log_kind, attribution, operation, items=len(partial_items), latency_ms=elapsed,
+                               success=False, error=envelope_reason, cost_usd=_reported_cost(data))
             self._refund_call(attribution, operation, charged)
             return DataForSEOResult(ok=False, error=envelope_reason, raw=data, items=partial_items,
                                     status_code=resp.status_code, latency_ms=elapsed)
@@ -481,7 +516,7 @@ class DataForSEOUnifiedClient:
                     success=success, error_message=error, cost_usd=cost_usd,
                 )
         except Exception as e:
-            logger.debug(f"DataForSEO cost log failed: {e}")
+            logger.warning(f"DataForSEO cost log failed: {e}")
 
     # ────────── 1. SERP API ──────────
 
@@ -547,7 +582,7 @@ class DataForSEOUnifiedClient:
         """Queued SERPs that are finished and not collected yet. Free upstream."""
         result = await self._call("/serp/google/organic/tasks_ready", method="GET",
                                   attribution=attribution, log_kind="serp",
-                                  operation="serp.google.organic.tasks_ready")
+                                  operation="serp.google.organic.tasks_ready", already_billed=True)
         if not result.ok:
             return result
         ready = [{"id": r.get("id"), "tag": r.get("tag"), "date_posted": r.get("date_posted")}

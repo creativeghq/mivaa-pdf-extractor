@@ -394,29 +394,16 @@ def content_hash(canonical_url: str, title: Optional[str], company: Optional[str
 # Source 1 — DataForSEO Google Jobs
 # ────────────────────────────────────────────────────────────────────────────
 
-from app.services.integrations import dataforseo_envelope, dataforseo_goto
-
-_DATAFORSEO_BASE = "https://api.dataforseo.com/v3"
-
-#: DataForSEO's "everything worked" code, at both the envelope and task level.
-_DFS_OK = dataforseo_envelope.DFS_OK
-
-#: This lived here as its own implementation until #18 M5-8 found the same defect a
-#: third time. The logic now lives in one module; this name stays as the local alias
-#: every call site in this file already uses.
-_assert_dataforseo_ok = dataforseo_envelope.assert_ok
+from app.services.integrations import dataforseo_serp_targeting
+from app.services.integrations.dataforseo_unified_client import (
+    get_dataforseo_client, priced_by_caller,
+)
 
 
-def _dfs_auth_header() -> Optional[str]:
-    b64 = os.getenv("DATAFORSEO_BASE64") or ""
-    if not b64:
-        login = os.getenv("DATAFORSEO_LOGIN") or ""
-        pw = os.getenv("DATAFORSEO_PASSWORD") or ""
-        if not (login and pw):
-            return None
-        import base64
-        b64 = base64.b64encode(f"{login}:{pw}".encode()).decode()
-    return f"Basic {b64}"
+def _dfs_attribution(attribution: Optional[costs.CostAttribution]):
+    """Job research is charged per run by its own reservation, so its DataForSEO calls are
+    booked under job-research and not debited again."""
+    return priced_by_caller(attribution, module_slug=costs.MODULE_SLUG)
 
 
 async def search_via_dataforseo_jobs(
@@ -430,10 +417,11 @@ async def search_via_dataforseo_jobs(
     limit: int = 30,
 ) -> List[JobHit]:
     """Hit DataForSEO Google Jobs SERP."""
-    auth = _dfs_auth_header()
-    if not auth:
+    client = get_dataforseo_client()
+    if not client.b64:
         logger.info("job-search: DATAFORSEO_BASE64 not configured — skipping google_jobs")
         return []
+    dfs_attr = _dfs_attribution(attribution)
 
     # v0.3.7: DataForSEO Google Jobs interprets the keyword field as a literal
     # search phrase, so joining 13 expanded keywords with spaces produces a
@@ -481,8 +469,6 @@ async def search_via_dataforseo_jobs(
             b["employment_type"] = ",".join(employment_type)
         return [b]
 
-    hdrs = {"Authorization": auth, "Content-Type": "application/json"}
-    started = time.time()
     errors: List[str] = []
     sem = asyncio.Semaphore(6)
 
@@ -490,34 +476,35 @@ async def search_via_dataforseo_jobs(
         out: List[JobHit] = []
         try:
             async with sem:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
-                    # Task-based only (no live endpoint): task_post → poll task_get.
-                    post_resp = await client.post(
-                        f"{_DATAFORSEO_BASE}/serp/google/jobs/task_post", headers=hdrs, json=_build_body(kw),
+                # Task-based only (no live endpoint): task_post, then poll task_get.
+                post = await client.request(
+                    "/serp/google/jobs/task_post", _build_body(kw), attribution=dfs_attr,
+                    log_kind="serp", operation=f"serp.google.jobs.task_post:{kw[:60]}",
+                    timeout=20.0,
+                )
+                if not post.ok:
+                    raise RuntimeError(f"task_post: {post.error}")
+                task_id = next((t.get("id") for t in (post.raw.get("tasks") or [])
+                                if isinstance(t, dict) and t.get("id")), None)
+                if not task_id:
+                    raise RuntimeError("task_post returned no task id")
+                data = None
+                for _ in range(16):  # ~40s max
+                    await asyncio.sleep(2.5)
+                    got = await client.request(
+                        f"/serp/google/jobs/task_get/advanced/{task_id}", method="GET",
+                        attribution=dfs_attr, log_kind="serp",
+                        operation=f"serp.google.jobs.task_get:{kw[:60]}",
+                        already_billed=True, timeout=20.0,
                     )
-                    post_resp.raise_for_status()
-                    post_data = post_resp.json() or {}
-                    task_id = next((t.get("id") for t in (post_data.get("tasks") or []) if t.get("id")), None)
-                    if not task_id:
-                        raise RuntimeError(f"task_post no id ({post_data.get('status_code')}: {post_data.get('status_message')})")
-                    data = None
-                    for _ in range(16):  # ~40s max
-                        await asyncio.sleep(2.5)
-                        get_resp = await client.get(
-                            f"{_DATAFORSEO_BASE}/serp/google/jobs/task_get/advanced/{task_id}", headers=hdrs,
-                        )
-                        get_resp.raise_for_status()
-                        gd = get_resp.json() or {}
-                        task0 = (gd.get("tasks") or [{}])[0]
-                        sc = task0.get("status_code")
-                        if sc == _DFS_OK:
-                            data = gd
-                            break
-                        if sc in (40602, 40100, 40101, 20100):
-                            continue
-                        raise RuntimeError(f"task_get {sc}: {task0.get('status_message')}")
-                    if data is None:
-                        raise RuntimeError("task did not complete within poll window")
+                    if got.ok:
+                        data = got.raw
+                        break
+                    if dataforseo_serp_targeting.is_task_pending(got.error):
+                        continue
+                    raise RuntimeError(f"task_get: {got.error}")
+                if data is None:
+                    raise RuntimeError("task did not complete within poll window")
             out = _parse_google_jobs_items(data)
         except Exception as e:
             errors.append(f"{kw}: {str(e)[:80]}")
@@ -525,18 +512,7 @@ async def search_via_dataforseo_jobs(
         return out
 
     per_kw = await asyncio.gather(*[_one_keyword(k) for k in kw_list])
-    hits: List[JobHit] = [h for sub in per_kw for h in sub]
-
-    costs.log_dataforseo_jobs_call(
-        attribution=attribution,
-        query="; ".join(kw_list),
-        location=location or "",
-        hits_returned=len(hits),
-        latency_ms=int((time.time() - started) * 1000),
-        success=(len(hits) > 0 or not errors),
-        error_message=("; ".join(errors)[:200] or None),
-    )
-    return hits
+    return [h for sub in per_kw for h in sub]
 
 
 def _parse_google_jobs_items(data: Optional[Dict[str, Any]]) -> List[JobHit]:
@@ -605,9 +581,10 @@ async def search_via_dataforseo_serp(
     """Fan out general Google web search across query variations. Returns JobHits.
     The SERP-URL filter still drops obvious aggregator pages; classifier filters
     the rest downstream."""
-    auth = _dfs_auth_header()
-    if not auth or not queries:
+    client = get_dataforseo_client()
+    if not client.b64 or not queries:
         return []
+    dfs_attr = _dfs_attribution(attribution)
 
     _COUNTRY_DEFAULT_LOCATION = {
         "US": "United States", "GB": "London,England,United Kingdom",
@@ -618,10 +595,7 @@ async def search_via_dataforseo_serp(
     location_name = _COUNTRY_DEFAULT_LOCATION.get((country_code or "US").upper(), "United States")
 
     async def _one(query: str) -> List[JobHit]:
-        started = time.time()
         out: List[JobHit] = []
-        err: Optional[str] = None
-        success = True
         try:
             body = [{
                 "keyword": query,
@@ -633,23 +607,15 @@ async def search_via_dataforseo_serp(
             }]
             if country_code:
                 body[0]["location_country_code"] = country_code.upper()
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=8.0)) as client:
-                resp = await client.post(
-                    f"{_DATAFORSEO_BASE}/serp/google/organic/live/advanced",
-                    headers={"Authorization": auth, "Content-Type": "application/json"},
-                    json=body,
-                )
-                resp.raise_for_status()
-                data = resp.json()
-            dataforseo_goto.normalize_in_place(data)
-
-            # M3-10 (#16): DataForSEO answers 200 OK and reports the real outcome
-            # in the BODY. Without these checks a provider-side failure - bad
-            # credentials, an unknown location, a rejected task - iterated an
-            # empty `tasks` list and recorded hits_returned=0, success=True:
-            # indistinguishable from a query that genuinely matched nothing.
-            # Second instance of this exact defect, after the shared client in #14.
-            _assert_dataforseo_ok(data)
+            # The client checks the envelope (a 200 is not success), restores GoTo URLs
+            # and books the cost DataForSEO reports.
+            res = await client.request(
+                "/serp/google/organic/live/advanced", body, attribution=dfs_attr,
+                log_kind="serp", operation=f"serp.google.organic:{query[:60]}", timeout=120.0,
+            )
+            if not res.ok:
+                raise RuntimeError(res.error or "dataforseo serp failed")
+            data = res.raw
 
             for task in ((data or {}).get("tasks") or []):
                 for result in (task.get("result") or []):
@@ -689,20 +655,7 @@ async def search_via_dataforseo_serp(
                             raw_payload={"serp_query": query[:120]},
                         ))
         except Exception as e:
-            success = False
-            err = str(e)[:200]
-            logger.warning(f"job-search dataforseo-serp ({query[:60]}): {err}")
-
-        costs.log_external_call(
-            operation_type="job_research.discovery.dataforseo_serp",
-            model_name="dataforseo-google-organic",
-            raw_cost_usd=costs.DATAFORSEO_JOBS_PER_CALL,  # same rate as the Jobs endpoint
-            attribution=attribution,
-            latency_ms=int((time.time() - started) * 1000),
-            extra_metadata={"query": query[:120], "location": location_name, "hits_returned": len(out)},
-            success=success,
-            error_message=err,
-        )
+            logger.warning(f"job-search dataforseo-serp ({query[:60]}): {str(e)[:200]}")
         return out
 
     # Run all variations in parallel; flatten + return. Cap raised 5→8 to fit the

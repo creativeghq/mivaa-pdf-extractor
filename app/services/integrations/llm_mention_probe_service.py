@@ -26,7 +26,7 @@ from app.services.integrations.mention_identity_service import (
     SubjectFacets, normalize_text,
 )
 from app.services.integrations.mention_cost_logger import (
-    CostAttribution, log_llm_probe_call, log_haiku_call,
+    MODULE_SLUG, CostAttribution, log_llm_probe_call, log_haiku_call,
     recompute_lifetime_cost,
 )
 from app.services.integrations.perplexity_agent_client import (
@@ -35,7 +35,7 @@ from app.services.integrations.perplexity_agent_client import (
     web_search_tool,
 )
 from app.services.integrations.dataforseo_unified_client import (
-    DataForSEOUnifiedClient, PROMPT_MAX_CHARS,
+    DataForSEOUnifiedClient, PROMPT_MAX_CHARS, priced_by_caller,
 )
 from app.services.integrations.dataforseo_ai_parsing import (
     first_ai_result, response_search_results, response_text, response_urls, response_usage,
@@ -336,20 +336,22 @@ class LlmMentionProbeService:
                 try:
                     reply = await self._call_model(
                         model=model, prompt=p["prompt"], country_code=country_code,
-                        language_code=language_code)
+                        attribution=attribution, language_code=language_code)
                 except Exception as e:
                     reply = ModelReply("", 0, 0, 0, str(e), [])
 
                 cost = reply.cost_usd or self._cost(model, reply.input_tokens, reply.output_tokens)
                 total_cost += cost
 
-                # Layer A: log every probe call with attribution
-                log_llm_probe_call(
-                    attribution=attribution, model=model,
-                    input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
-                    latency_ms=reply.latency_ms,
-                    success=reply.error is None, error_message=reply.error,
-                )
+                # An engine reached through DataForSEO is booked once, by the client, at the
+                # cost DataForSEO reports; a second row here priced the same call again.
+                if not model.startswith((DFS_PREFIX, SCRAPE_PREFIX)):
+                    log_llm_probe_call(
+                        attribution=attribution, model=model,
+                        input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
+                        latency_ms=reply.latency_ms,
+                        success=reply.error is None, error_message=reply.error,
+                    )
 
                 # Post-process: extract structured signal via Haiku tool use
                 extraction = await self._extract(
@@ -584,7 +586,7 @@ class LlmMentionProbeService:
 
     async def _call_model(
         self, *, model: str, prompt: str, country_code: Optional[str] = None,
-        language_code: Optional[str] = None,
+        language_code: Optional[str] = None, attribution: Optional[CostAttribution] = None,
     ) -> ModelReply:
         start = time.time()
         try:
@@ -599,10 +601,11 @@ class LlmMentionProbeService:
             if model.startswith(SCRAPE_PREFIX):
                 return await self._call_llm_scraper(
                     prompt, model=model, start=start, country_code=country_code,
-                    language_code=language_code or "en")
+                    attribution=attribution, language_code=language_code or "en")
             if model.startswith(DFS_PREFIX):
                 return await self._call_dataforseo(
-                    prompt, model=model, start=start, country_code=country_code)
+                    prompt, model=model, start=start, country_code=country_code,
+                    attribution=attribution)
             return ModelReply("", 0, 0, 0, f"unsupported model {model}", [])
         except httpx.HTTPStatusError as e:
             return ModelReply("", 0, 0, int((time.time() - start) * 1000),
@@ -730,7 +733,7 @@ class LlmMentionProbeService:
 
     async def _call_dataforseo(
         self, prompt: str, *, model: str, start: float,
-        country_code: Optional[str] = None,
+        country_code: Optional[str] = None, attribution: Optional[CostAttribution] = None,
     ) -> ModelReply:
         """One engine, answered through DataForSEO, with the country stated.
 
@@ -745,6 +748,7 @@ class LlmMentionProbeService:
             prompt=prompt,
             web_search=True,
             country_code=country_code,
+            attribution=priced_by_caller(attribution, module_slug=MODULE_SLUG),
         )
         latency = int((time.time() - start) * 1000)
         if not result.ok:
@@ -774,6 +778,7 @@ class LlmMentionProbeService:
     async def _call_llm_scraper(
         self, prompt: str, *, model: str, start: float,
         country_code: Optional[str] = None, language_code: str = "en",
+        attribution: Optional[CostAttribution] = None,
     ) -> ModelReply:
         """The answer a buyer is actually shown, scraped from the consumer surface.
 
@@ -788,6 +793,7 @@ class LlmMentionProbeService:
             keyword=prompt,
             language_code=language_code,
             country_code=country_code,
+            attribution=priced_by_caller(attribution, module_slug=MODULE_SLUG),
         )
         latency = int((time.time() - start) * 1000)
         if not result.ok:

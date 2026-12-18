@@ -17,12 +17,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 
 from app.services.core.supabase_client import get_supabase_client
-from app.services.integrations import dataforseo_goto
+from app.services.integrations.dataforseo_unified_client import (
+    get_dataforseo_client, priced_by_caller,
+)
 from app.services.integrations.mention_identity_service import (
     normalize_text,
 )
 from app.services.integrations.mention_cost_logger import (
-    CostAttribution, log_dataforseo_labs_call, log_dataforseo_serp_call,
+    MODULE_SLUG, CostAttribution,
     log_haiku_call, recompute_lifetime_cost,
 )
 from app.services.utilities.prompt_registry import load_prompt, render
@@ -41,12 +43,12 @@ class SubjectLoadFailed(RuntimeError):
 logger = logging.getLogger(__name__)
 
 
-DATAFORSEO_LABS_RELATED = "https://api.dataforseo.com/v3/dataforseo_labs/google/related_keywords/live"
-DATAFORSEO_LABS_SUGGESTIONS = "https://api.dataforseo.com/v3/dataforseo_labs/google/keyword_suggestions/live"
-DATAFORSEO_LABS_DIFFICULTY = "https://api.dataforseo.com/v3/dataforseo_labs/google/bulk_keyword_difficulty/live"
-DATAFORSEO_LABS_INTENT = "https://api.dataforseo.com/v3/dataforseo_labs/google/search_intent/live"
-DATAFORSEO_LABS_DOMAIN_RANK = "https://api.dataforseo.com/v3/dataforseo_labs/google/domain_rank_overview/live"
-DATAFORSEO_SERP_ORGANIC = "https://api.dataforseo.com/v3/serp/google/organic/live/advanced"
+DATAFORSEO_LABS_RELATED = "/dataforseo_labs/google/related_keywords/live"
+DATAFORSEO_LABS_SUGGESTIONS = "/dataforseo_labs/google/keyword_suggestions/live"
+DATAFORSEO_LABS_DIFFICULTY = "/dataforseo_labs/google/bulk_keyword_difficulty/live"
+DATAFORSEO_LABS_INTENT = "/dataforseo_labs/google/search_intent/live"
+DATAFORSEO_LABS_DOMAIN_RANK = "/dataforseo_labs/google/domain_rank_overview/live"
+DATAFORSEO_SERP_ORGANIC = "/serp/google/organic/live/advanced"
 ANTHROPIC_API = "https://api.anthropic.com/v1/messages"
 HAIKU_MODEL = "claude-haiku-5-5"
 
@@ -110,7 +112,24 @@ class MentionOpportunityService:
     def __init__(self) -> None:
         self.supabase = get_supabase_client()
         self.anthropic_key = os.getenv("ANTHROPIC_API_KEY") or ""
-        self.dataforseo_b64 = os.getenv("DATAFORSEO_BASE64") or ""
+
+    @property
+    def dataforseo_b64(self) -> str:
+        return get_dataforseo_client().b64
+
+    async def _dfs(
+        self, path: str, body: List[Dict[str, Any]], *,
+        attribution: Optional[CostAttribution], log_kind: str, operation: str,
+    ) -> Dict[str, Any]:
+        """One DataForSEO call through the unified client. The opportunities run already
+        paid its credits, so the call is booked at the reported cost and not debited again."""
+        res = await get_dataforseo_client().request(
+            path, body, attribution=priced_by_caller(attribution, module_slug=MODULE_SLUG),
+            log_kind=log_kind, operation=operation, timeout=20.0,
+        )
+        if not res.ok:
+            raise RuntimeError(res.error or "dataforseo call failed")
+        return res.raw
 
     async def generate(
         self,
@@ -601,24 +620,11 @@ class MentionOpportunityService:
                 "include_serp_info": False,
                 "include_seed_keyword": False,
             }]
-            call_start = time.time()
             try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    resp = await client.post(
-                        DATAFORSEO_LABS_RELATED,
-                        headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                                 "Content-Type": "application/json"},
-                        json=body,
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
+                data = await self._dfs(DATAFORSEO_LABS_RELATED, body, attribution=attribution,
+                                       log_kind="labs", operation="labs.related_keywords")
             except Exception as e:
                 logger.warning(f"opportunity: DataForSEO related-keywords '{seed}' failed: {e}")
-                log_dataforseo_labs_call(
-                    attribution=attribution, seed_keyword=seed, items_returned=0,
-                    latency_ms=int((time.time() - call_start) * 1000),
-                    success=False, error_message=str(e),
-                )
                 continue
 
             this_round: List[Dict[str, Any]] = []
@@ -637,11 +643,6 @@ class MentionOpportunityService:
                             "cpc": info.get("cpc") or 0.0,
                         })
 
-            log_dataforseo_labs_call(
-                attribution=attribution, seed_keyword=seed,
-                items_returned=len(this_round),
-                latency_ms=int((time.time() - call_start) * 1000), success=True,
-            )
 
             if this_round:
                 items = this_round
@@ -657,12 +658,7 @@ class MentionOpportunityService:
             for seed in seeds[:3]:
                 this_round, latency_ms, ok = await self._call_keyword_suggestions(
                     seed=seed, country_code=country_code, language_code=language_code,
-                    limit_hint=max(20, limit * 4),
-                )
-                log_dataforseo_labs_call(
-                    attribution=attribution, seed_keyword=f"suggestions:{seed}",
-                    items_returned=len(this_round),
-                    latency_ms=latency_ms, success=ok,
+                    limit_hint=max(20, limit * 4), attribution=attribution,
                 )
                 if this_round:
                     items = this_round
@@ -748,6 +744,7 @@ class MentionOpportunityService:
     async def _call_keyword_suggestions(
         self, *, seed: str, country_code: Optional[str],
         language_code: str, limit_hint: int,
+        attribution: Optional[CostAttribution] = None,
     ) -> Tuple[List[Dict[str, Any]], int, bool]:
         """Call DataForSEO Labs Keyword Suggestions. Phrase-match — more
         permissive than Related Keywords. Returns (items, latency_ms, success)."""
@@ -761,15 +758,8 @@ class MentionOpportunityService:
         }]
         call_start = time.time()
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(
-                    DATAFORSEO_LABS_SUGGESTIONS,
-                    headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                             "Content-Type": "application/json"},
-                    json=body,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await self._dfs(DATAFORSEO_LABS_SUGGESTIONS, body, attribution=attribution,
+                                   log_kind="labs", operation="labs.keyword_suggestions")
         except Exception as e:
             logger.warning(f"opportunity: DataForSEO suggestions '{seed}' failed: {e}")
             return [], int((time.time() - call_start) * 1000), False
@@ -806,25 +796,11 @@ class MentionOpportunityService:
             "location_code": _country_to_dfs_location(country_code),
             "language_code": language_code,
         }]
-        call_start = time.time()
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(
-                    DATAFORSEO_LABS_DIFFICULTY,
-                    headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                             "Content-Type": "application/json"},
-                    json=body,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await self._dfs(DATAFORSEO_LABS_DIFFICULTY, body, attribution=attribution,
+                                   log_kind="labs", operation="labs.bulk_keyword_difficulty")
         except Exception as e:
             logger.debug(f"opportunity: bulk_keyword_difficulty failed: {e}")
-            log_dataforseo_labs_call(
-                attribution=attribution, seed_keyword="difficulty:batch",
-                items_returned=0,
-                latency_ms=int((time.time() - call_start) * 1000),
-                success=False, error_message=str(e),
-            )
             return {}
 
         out: Dict[str, Optional[int]] = {}
@@ -838,11 +814,6 @@ class MentionOpportunityService:
                             out[kw] = int(diff)
                         except (TypeError, ValueError):
                             pass
-        log_dataforseo_labs_call(
-            attribution=attribution, seed_keyword="difficulty:batch",
-            items_returned=len(out),
-            latency_ms=int((time.time() - call_start) * 1000), success=True,
-        )
         return out
 
     # ───── v0.4.7: search_intent enrichment (batch) ─────
@@ -860,25 +831,11 @@ class MentionOpportunityService:
             "keywords": keywords[:100],
             "language_code": language_code,
         }]
-        call_start = time.time()
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(
-                    DATAFORSEO_LABS_INTENT,
-                    headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                             "Content-Type": "application/json"},
-                    json=body,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await self._dfs(DATAFORSEO_LABS_INTENT, body, attribution=attribution,
+                                   log_kind="labs", operation="labs.search_intent")
         except Exception as e:
             logger.debug(f"opportunity: search_intent failed: {e}")
-            log_dataforseo_labs_call(
-                attribution=attribution, seed_keyword="intent:batch",
-                items_returned=0,
-                latency_ms=int((time.time() - call_start) * 1000),
-                success=False, error_message=str(e),
-            )
             return {}
 
         out: Dict[str, Optional[str]] = {}
@@ -890,11 +847,6 @@ class MentionOpportunityService:
                     intent = info.get("label") or info.get("main_intent")
                     if kw and intent:
                         out[kw] = str(intent).lower()
-        log_dataforseo_labs_call(
-            attribution=attribution, seed_keyword="intent:batch",
-            items_returned=len(out),
-            latency_ms=int((time.time() - call_start) * 1000), success=True,
-        )
         return out
 
     # ───── SERP signals (PAA + AI Overview + Featured Snippet + Related + Top Organic) ─────
@@ -947,41 +899,14 @@ class MentionOpportunityService:
                 "people_also_ask_click_depth": 1,
                 "resolve_poisoned_results": False,
             }]
-            call_start = time.time()
             try:
-                async with httpx.AsyncClient(timeout=20.0) as client:
-                    resp = await client.post(
-                        DATAFORSEO_SERP_ORGANIC,
-                        headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                                 "Content-Type": "application/json"},
-                        json=body,
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
-                dataforseo_goto.normalize_in_place(data)
+                data = await self._dfs(DATAFORSEO_SERP_ORGANIC, body, attribution=attribution,
+                                       log_kind="serp", operation="serp.google.organic.serp_signals")
             except Exception as e:
                 logger.warning(f"opportunity: DataForSEO SERP '{seed}' failed: {e}")
-                log_dataforseo_serp_call(
-                    attribution=attribution, operation="serp_signals",
-                    query=seed, items_returned=0,
-                    latency_ms=int((time.time() - call_start) * 1000),
-                    success=False, error_message=str(e),
-                )
                 continue
 
             this_round = self._parse_serp_blocks(data, limit=limit)
-            log_dataforseo_serp_call(
-                attribution=attribution, operation="serp_signals",
-                query=seed,
-                items_returned=(
-                    len(this_round["pao"])
-                    + (1 if this_round["ai_overview"] else 0)
-                    + (1 if this_round["featured_snippet"] else 0)
-                    + len(this_round["related_searches"])
-                    + len(this_round["organic"])
-                ),
-                latency_ms=int((time.time() - call_start) * 1000), success=True,
-            )
 
             # Stop falling back as soon as we get any signal at all
             has_signal = (
@@ -2032,25 +1957,11 @@ class MentionOpportunityService:
             "language_code": language_code,
             "location_code": _country_to_dfs_location(country_code),
         }]
-        call_start = time.time()
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
-                resp = await client.post(
-                    DATAFORSEO_LABS_DOMAIN_RANK,
-                    headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                             "Content-Type": "application/json"},
-                    json=body,
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            data = await self._dfs(DATAFORSEO_LABS_DOMAIN_RANK, body, attribution=attribution,
+                                   log_kind="labs", operation="labs.domain_rank_overview")
         except Exception as e:
             logger.warning(f"domain_snapshot: domain_rank_overview '{homepage_domain}' failed: {e}")
-            log_dataforseo_labs_call(
-                attribution=attribution, seed_keyword=f"domain_rank:{homepage_domain}",
-                items_returned=0,
-                latency_ms=int((time.time() - call_start) * 1000),
-                success=False, error_message=str(e),
-            )
             return []
 
         # Parse the metrics from the response
@@ -2075,11 +1986,6 @@ class MentionOpportunityService:
                     referring_domains = bl.get("referring_domains") or referring_domains
                     backlinks = bl.get("backlinks") or backlinks
 
-        log_dataforseo_labs_call(
-            attribution=attribution, seed_keyword=f"domain_rank:{homepage_domain}",
-            items_returned=1 if (organic_count or rank) else 0,
-            latency_ms=int((time.time() - call_start) * 1000), success=True,
-        )
 
         if not (organic_count or rank or referring_domains):
             # DataForSEO has no record of this domain — likely brand-new or very small

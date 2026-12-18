@@ -329,6 +329,10 @@ class PerplexityPriceSearchService:
                 dimensions=dimensions,
                 country_code=country_code,
                 limit=max(limit, 30),
+                user_id=user_id,
+                workspace_id=workspace_id,
+                product_id=product_id,
+                tracked_query_id=tracked_query_id,
             )
         )
 

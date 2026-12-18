@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
 import re
 import time
@@ -20,7 +19,7 @@ from app.services.integrations.mention_identity_service import (
     SubjectFacets, alias_present, content_hash, normalize_text,
 )
 from app.services.integrations.mention_cost_logger import (
-    CostAttribution, log_dataforseo_news_call, log_perplexity_call,
+    MODULE_SLUG as MENTION_MODULE_SLUG, CostAttribution, log_perplexity_call,
     log_youtube_call,
 )
 # Perplexity now goes through the Agent API — `/chat/completions` retires 2026-09-27 (#400 W1c).
@@ -34,9 +33,11 @@ from app.services.integrations.platform_secret_resolver import resolve_secret
 logger = logging.getLogger(__name__)
 
 
-from app.services.integrations import dataforseo_envelope, dataforseo_goto
+from app.services.integrations.dataforseo_unified_client import (
+    get_dataforseo_client, priced_by_caller,
+)
 
-DATAFORSEO_NEWS_API = "https://api.dataforseo.com/v3/serp/google/news/live/advanced"
+DATAFORSEO_NEWS_PATH = "/serp/google/news/live/advanced"
 YOUTUBE_API = "https://www.googleapis.com/youtube/v3"
 
 # Cost caps per refresh (avoid runaway spend on a single subject)
@@ -203,17 +204,6 @@ class MentionSearchService:
         return resolve_secret("PERPLEXITY_API_KEY").value or ""
 
     @property
-    def dataforseo_b64(self) -> str:
-        pre_encoded = resolve_secret("DATAFORSEO_BASE64").value or ""
-        if pre_encoded:
-            return pre_encoded
-        login = resolve_secret("DATAFORSEO_LOGIN").value or ""
-        pwd = resolve_secret("DATAFORSEO_PASSWORD").value or ""
-        if login and pwd:
-            return base64.b64encode(f"{login}:{pwd}".encode()).decode()
-        return ""
-
-    @property
     def youtube_key(self) -> str:
         return resolve_secret("YOUTUBE_DATA_API_KEY").value or ""
 
@@ -349,8 +339,9 @@ class MentionSearchService:
         self, facets: SubjectFacets, *, country: Optional[str], recency_days: int,
         attribution: Optional[CostAttribution] = None,
     ) -> Dict[str, Any]:
-        if not self.dataforseo_b64:
+        if not get_dataforseo_client().b64:
             return source_not_connected("DataForSEO credentials are not configured.")
+        dfs_attr = priced_by_caller(attribution, module_slug=MENTION_MODULE_SLUG)
 
         # Multi-query fan-out: search the primary alias first, and if it
         # returns 0 results, try the next 1-2 distinctive aliases. Each
@@ -393,34 +384,21 @@ class MentionSearchService:
                 "language_code": language_code,
                 "resolve_goto_urls": True,
             }]
-            call_start = time.time()
-            try:
-                async with httpx.AsyncClient(timeout=120.0) as client:
-                    resp = await client.post(
-                        DATAFORSEO_NEWS_API,
-                        headers={"Authorization": f"Basic {self.dataforseo_b64}",
-                                 "Content-Type": "application/json"},
-                        json=body,
-                    )
-                    resp.raise_for_status()
-                    data = resp.json()
-                dataforseo_goto.normalize_in_place(data)
-                # A rejected task comes back 200 with a non-20000 body code (#18 M5-8).
-                dataforseo_envelope.assert_ok(data)
-                return data, call_start, None
-            except Exception as e:
-                return None, call_start, e
+            # The client debits nobody here (the mention run already paid), checks the
+            # envelope, restores GoTo URLs and books the cost DataForSEO reports.
+            res = await get_dataforseo_client().request(
+                DATAFORSEO_NEWS_PATH, body, attribution=dfs_attr, log_kind="serp",
+                operation=f"serp.google.news:{query[:60]} [{language_code}]", timeout=120.0,
+            )
+            if not res.ok:
+                return None, RuntimeError(res.error or "dataforseo news failed")
+            return res.raw, None
 
         for query in queries:
             fetched = await asyncio.gather(*[_fetch(query, lc) for lc in languages])
-            for language_code, (data, call_start, err) in zip(languages, fetched):
+            for language_code, (data, err) in zip(languages, fetched):
                 if err is not None:
                     logger.warning(f"dataforseo_news: request '{query}' [{language_code}] failed: {err}")
-                    log_dataforseo_news_call(
-                        attribution=attribution, query=f"{query} [{language_code}]", hits_returned=0,
-                        latency_ms=int((time.time() - call_start) * 1000),
-                        success=False, error_message=str(err),
-                    )
                     continue
                 credits += 1
 
@@ -455,11 +433,6 @@ class MentionSearchService:
                                      "lang": language_code},
                             ))
 
-                log_dataforseo_news_call(
-                    attribution=attribution, query=f"{query} [{language_code}]",
-                    hits_returned=query_hits,
-                    latency_ms=int((time.time() - call_start) * 1000), success=True,
-                )
 
             # Stop early if the primary alias already returned plenty across both languages
             if len(all_hits) >= MAX_RESULTS_PER_SOURCE // 2:

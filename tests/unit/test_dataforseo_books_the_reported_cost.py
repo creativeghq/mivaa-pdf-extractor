@@ -112,3 +112,48 @@ def test_a_partial_result_that_was_charged_is_booked_as_spend(monkeypatch):
 def test_labs_calls_book_the_reported_cost_too(monkeypatch):
     booked = _run(monkeypatch, _body(20000, 0.03, [{"x": 1}]), kind="labs")
     assert booked["cost_usd"] == pytest.approx(0.03)
+
+
+def _poll(monkeypatch, body):
+    class _Resp:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return body
+
+    class _Http:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a, **k):
+            return _Resp()
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", _Http)
+    c = client_mod.DataForSEOUnifiedClient(sandbox=False)
+    c.b64 = "x"
+    charges = []
+    monkeypatch.setattr(c, "_charge_for_call", lambda *a, **k: charges.append(a) or 1)
+    monkeypatch.setattr(c, "_refund_call", lambda *a, **k: None)
+    _BOOKED.clear()
+    res = asyncio.run(c.request("/merchant/google/products/task_get/advanced/t", method="GET",
+                                operation="merchant.google.products.task_get", already_billed=True))
+    return res, charges
+
+
+def test_fetching_a_queued_result_is_not_charged_again(monkeypatch):
+    res, charges = _poll(monkeypatch, _body(20000, 0.0, [{"x": 1}]))
+    assert res.ok and not charges, "the task_post was the charge; its task_get is free upstream"
+    assert len(_BOOKED) == 1 and _BOOKED[0]["cost_usd"] == 0.0
+
+
+def test_a_poll_of_a_task_still_in_queue_books_nothing(monkeypatch):
+    res, charges = _poll(monkeypatch, _body(40602, 0.0, []))
+    assert not res.ok and not charges
+    assert _BOOKED == [], "a free, non-terminal poll is not an outcome; one row per poll is noise"

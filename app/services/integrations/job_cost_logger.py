@@ -10,7 +10,6 @@ from app.services.integrations.credit_router import (
     refund_credits as _router_refund_credits,
 )
 from app.modules._core.provider_pricing import (
-    DATAFORSEO_SERP_PER_CALL,
     FIRECRAWL_PER_CREDIT,
     haiku_token_cost,
     sonar_rates,
@@ -47,28 +46,6 @@ def log_external_call(**kwargs) -> None:
     """Best-effort insert into ai_usage_logs — delegates to the shared core,
     stamping module_slug='job-research'. Signature unchanged for callers."""
     _core_log_external_call(module_slug=MODULE_SLUG, **kwargs)
-
-
-def log_dataforseo_jobs_call(
-    *,
-    attribution: Optional[CostAttribution],
-    query: str,
-    location: str,
-    hits_returned: int,
-    latency_ms: int,
-    success: bool = True,
-    error_message: Optional[str] = None,
-) -> None:
-    log_external_call(
-        operation_type="job_research.discovery.dataforseo_jobs",
-        model_name="dataforseo-google-jobs",
-        raw_cost_usd=DATAFORSEO_SERP_PER_CALL,
-        attribution=attribution,
-        latency_ms=latency_ms,
-        extra_metadata={"query": query[:120], "location": location[:80], "hits_returned": hits_returned},
-        success=success,
-        error_message=error_message,
-    )
 
 
 def log_perplexity_call(

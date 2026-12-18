@@ -1,22 +1,22 @@
 """DataForSEO Merchant API client — Google Shopping panel / merchant listings."""
 
 import asyncio
-import base64
 import logging
-import os
 import re
-from datetime import datetime, timezone
+import time
 from typing import Any, Dict, List, Optional
 
-import httpx
 from pydantic import BaseModel
 
-from app.services.integrations import dataforseo_envelope
+from app.modules._core.cost_logger import CostAttribution as _CoreCostAttribution
+from app.services.integrations import dataforseo_serp_targeting as serp_targeting
+from app.services.integrations.dataforseo_unified_client import (
+    DFS_CALL_CREDITS, get_dataforseo_client,
+)
 
 logger = logging.getLogger(__name__)
 
-
-DATAFORSEO_BASE_URL = "https://api.dataforseo.com/v3"
+MODULE_SLUG = "price-monitoring"
 # DataForSEO Merchant products is async-only: task_post → poll task_get.
 # No /live/advanced endpoint for this data set (returns HTTP 404).
 TASK_POST_ENDPOINT = "/merchant/google/products/task_post"
@@ -87,34 +87,11 @@ class MerchantSearchResult(BaseModel):
 
 
 class DataForSeoMerchantService:
-    """Google Shopping via DataForSEO Merchant API."""
+    """Google Shopping via DataForSEO's Merchant API, through the unified client."""
 
-    def __init__(self) -> None:
-        # Two accepted auth modes (DataForSEO docs support both):
-        #   1. DATAFORSEO_BASE64 — pre-encoded "login:password" as base64. Preferred
-        #      when the secret is already encoded in a vault; no extra encoding step.
-        #   2. DATAFORSEO_LOGIN + DATAFORSEO_PASSWORD — plaintext, we base64 it.
-        # The base64 form wins if both are set.
-        pre_encoded = os.getenv("DATAFORSEO_BASE64") or ""
-        login = os.getenv("DATAFORSEO_LOGIN") or ""
-        password = os.getenv("DATAFORSEO_PASSWORD") or ""
-
-        if pre_encoded:
-            self.auth_header = f"Basic {pre_encoded}"
-            self.configured = True
-            self._auth_mode = "base64"
-        elif login and password:
-            self.auth_header = "Basic " + base64.b64encode(f"{login}:{password}".encode()).decode()
-            self.configured = True
-            self._auth_mode = "login+password"
-        else:
-            self.auth_header = ""
-            self.configured = False
-            self._auth_mode = "none"
-            logger.warning(
-                "⚠️ DataForSEO credentials not configured — set DATAFORSEO_BASE64 "
-                "(preferred) or DATAFORSEO_LOGIN + DATAFORSEO_PASSWORD"
-            )
+    @property
+    def configured(self) -> bool:
+        return bool(get_dataforseo_client().b64)
 
     # ────────── Public API ──────────
 
@@ -124,106 +101,78 @@ class DataForSeoMerchantService:
         dimensions: Optional[str] = None,
         country_code: Optional[str] = None,
         limit: int = 20,
+        *,
+        user_id: Optional[str] = None,
+        workspace_id: Optional[str] = None,
+        product_id: Optional[str] = None,
+        tracked_query_id: Optional[str] = None,
     ) -> MerchantSearchResult:
+        """Merchants with a visible price for this product on Google Shopping.
+
+        The task_post is debited to `user_id` before it goes out and booked at the cost
+        DataForSEO reports; the task_get polls are free and book nothing until they answer.
         """
-        Query Google Shopping via DataForSEO's Merchant products endpoint.
-        Returns merchants with visible prices only — DataForSEO doesn't
-        surface 'quote-only' rows, so this is clean by construction.
-        """
-        if not self.configured:
+        client = get_dataforseo_client()
+        if not client.b64:
             return MerchantSearchResult(success=False, error="DATAFORSEO credentials not configured")
 
         query = f"{product_name} {dimensions}".strip() if dimensions else product_name
-        # Default country is GR (platform's primary market). The /discover route
-        # resolves this from user_profiles.location_country_code first, then from
-        # the free-text location field (e.g. "Greece" → "GR"), so by the time the
-        # code reaches here the country_code is almost always set.
         location_code = _LOCATION_CODES.get((country_code or "").upper(), _LOCATION_CODES["GR"])
-        language_code = "en"  # DataForSEO handles multilingual results internally
-
-        start = datetime.now(timezone.utc)
-
-        # Step 1: post task
-        headers = {"Authorization": self.auth_header, "Content-Type": "application/json"}
+        attribution = _CoreCostAttribution(
+            subject_key="tracked_query_id", subject_id=tracked_query_id,
+            user_id=user_id, workspace_id=workspace_id, product_id=product_id,
+            module_slug=MODULE_SLUG,
+        )
         task_body = [{
             "keyword": query,
             "location_code": location_code,
-            "language_code": language_code,
+            "language_code": "en",  # DataForSEO handles multilingual results internally
             "depth": min(max(limit, 10), 40),
             "priority": TASK_PRIORITY,
         }]
 
-        task_id: Optional[str] = None
-        try:
-            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_S) as client:
-                post_resp = await client.post(
-                    f"{DATAFORSEO_BASE_URL}{TASK_POST_ENDPOINT}",
-                    headers=headers,
-                    json=task_body,
-                )
-                if post_resp.status_code != 200:
-                    return MerchantSearchResult(
-                        success=False,
-                        latency_ms=int((datetime.now(timezone.utc) - start).total_seconds() * 1000),
-                        error=f"dataforseo task_post HTTP {post_resp.status_code}: {post_resp.text[:300]}",
-                    )
-                post_json = post_resp.json()
-                task = (post_json.get("tasks") or [{}])[0]
-                if task.get("status_code") and int(task["status_code"]) >= 40000:
-                    return MerchantSearchResult(
-                        success=False,
-                        latency_ms=int((datetime.now(timezone.utc) - start).total_seconds() * 1000),
-                        error=f"dataforseo task rejected: {task.get('status_message')}",
-                    )
-                task_id = task.get("id")
-                if not task_id:
-                    return MerchantSearchResult(
-                        success=False,
-                        error="dataforseo task_post returned no task id",
-                    )
+        start = time.time()
 
-                # Step 2: poll task_get until ready or MAX_POLL_SECONDS budget exhausted
-                deadline = datetime.now(timezone.utc).timestamp() + MAX_POLL_SECONDS
-                get_url = f"{DATAFORSEO_BASE_URL}{TASK_GET_ENDPOINT.format(task_id=task_id)}"
-                while datetime.now(timezone.utc).timestamp() < deadline:
-                    await asyncio.sleep(POLL_INTERVAL_S)
-                    get_resp = await client.get(get_url, headers=headers)
-                    if get_resp.status_code != 200:
-                        continue
-                    get_json = get_resp.json()
-                    got_task = (get_json.get("tasks") or [{}])[0]
-                    status_code = int(got_task.get("status_code") or 0)
-                    # DFS_OK = completed. 40602 = not ready yet.
-                    if status_code == dataforseo_envelope.DFS_OK:
-                        latency_ms = int((datetime.now(timezone.utc) - start).total_seconds() * 1000)
-                        hits, raw_count = self._parse_response(get_json, limit=limit)
-                        cost_usd = float(get_json.get("cost") or post_json.get("cost") or 0.002)
-                        platform_credits = max(1, int(round(cost_usd * 100)))
-                        return MerchantSearchResult(
-                            success=True,
-                            hits=hits,
-                            raw_results_count=raw_count,
-                            credits_used=platform_credits,
-                            latency_ms=latency_ms,
-                            cost_usd=cost_usd,
-                        )
-                    if status_code >= 40000 and status_code != 40602:
-                        return MerchantSearchResult(
-                            success=False,
-                            error=f"dataforseo task failed: {got_task.get('status_message')} (status {status_code})",
-                        )
-                    # else 40602 "Task In Queue" — keep polling
+        def _elapsed() -> int:
+            return int((time.time() - start) * 1000)
 
-                # Polling budget exhausted
+        post = await client.request(
+            TASK_POST_ENDPOINT, task_body, attribution=attribution, log_kind="labs",
+            operation="merchant.google.products.task_post", timeout=HTTP_TIMEOUT_S,
+        )
+        if not post.ok:
+            return MerchantSearchResult(success=False, latency_ms=_elapsed(),
+                                        error=f"dataforseo task_post: {post.error}")
+        task_id = next((t.get("id") for t in (post.raw.get("tasks") or [])
+                        if isinstance(t, dict) and t.get("id")), None)
+        if not task_id:
+            return MerchantSearchResult(success=False, latency_ms=_elapsed(),
+                                        error="dataforseo task_post returned no task id")
+        charged = DFS_CALL_CREDITS if user_id else 0
+
+        deadline = start + MAX_POLL_SECONDS
+        while time.time() < deadline:
+            await asyncio.sleep(POLL_INTERVAL_S)
+            got = await client.request(
+                TASK_GET_ENDPOINT.format(task_id=task_id), method="GET",
+                attribution=attribution, log_kind="labs",
+                operation="merchant.google.products.task_get", already_billed=True,
+                timeout=HTTP_TIMEOUT_S,
+            )
+            if got.ok:
+                hits, raw_count = self._parse_response(got.raw, limit=limit)
                 return MerchantSearchResult(
-                    success=False,
-                    latency_ms=int((datetime.now(timezone.utc) - start).total_seconds() * 1000),
-                    error=f"dataforseo task not ready within {MAX_POLL_SECONDS}s (task_id={task_id})",
+                    success=True, hits=hits, raw_results_count=raw_count,
+                    credits_used=charged, latency_ms=_elapsed(), cost_usd=post.cost_usd,
                 )
-        except httpx.TimeoutException as e:
-            return MerchantSearchResult(success=False, error=f"timeout: {e}")
-        except Exception as e:
-            return MerchantSearchResult(success=False, error=str(e))
+            if not serp_targeting.is_task_pending(got.error):
+                return MerchantSearchResult(success=False, latency_ms=_elapsed(),
+                                            error=f"dataforseo task_get: {got.error}")
+
+        return MerchantSearchResult(
+            success=False, latency_ms=_elapsed(),
+            error=f"dataforseo task not ready within {MAX_POLL_SECONDS}s (task_id={task_id})",
+        )
 
     # ────────── Internals ──────────
 

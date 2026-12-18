@@ -291,19 +291,19 @@ def test_every_firecrawl_target_goes_through_the_ssrf_guard():
 
 
 def test_the_dataforseo_serp_call_checks_the_envelope():
+    # The job SERP now goes through the unified client, whose `_call` runs the shared
+    # envelope validator; follow the check there rather than to where it used to live.
     src = _read(JOBS)
-    assert "_assert_dataforseo_ok" in src, (
-        "the SERP path no longer validates the DataForSEO body - a "
+    assert "get_dataforseo_client" in src and ".request(" in src, (
+        "the job SERP no longer goes through the unified DataForSEO client"
+    )
+    client = _read(APP / "services" / "integrations" / "dataforseo_unified_client.py")
+    assert "dataforseo_envelope.check(" in client, (
+        "the unified client no longer validates the DataForSEO body - a "
         "provider-side failure comes back 200 OK and iterates to "
         "hits_returned=0, success=True"
     )
-    # The check moved out of this file in #18 M5-8, once the same defect had been found
-    # a fourth time and one validator replaced four copies. Follow it there rather than
-    # asserting on where it used to live.
     envelope = APP / "services" / "integrations" / "dataforseo_envelope.py"
-    assert "dataforseo_envelope" in src, (
-        "the SERP path no longer imports the shared envelope validator"
-    )
     func = _function(envelope, "check")
     rejects = [
         n for n in ast.walk(func)
