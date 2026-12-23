@@ -500,7 +500,7 @@ jobs:
           # every floor-raise a ResolutionImpossible that tee then hid.
           .venv_new/bin/python scripts/deploy/make_constraints.py /tmp/venv_freeze.txt requirements.txt > /tmp/venv_constraints.txt
           echo 'Reconciling clone to requirements.txt (transitive deps constrained)...'
-          .venv_new/bin/python -m pip install -r requirements.txt -c /tmp/venv_constraints.txt 2>&1 | tee -a /tmp/pip-install.log
+          .venv_new/bin/python -m pip install -r requirements.txt -c /tmp/venv_constraints.txt 2>&1 | tee -a /tmp/pip-install.log || { echo '❌ pip reconcile failed - live venv untouched, deploy stops'; exit 1; }
 
           # Blue-green: import-verify .venv_new and atomically swap it in (rollback on failure).
           # Logic lives in a script file to avoid ssh-heredoc shell-escaping pitfalls.

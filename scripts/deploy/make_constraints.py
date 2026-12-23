@@ -58,9 +58,30 @@ def requirement_names(path: str) -> set:
     return names
 
 
+def direct_dependency_names(declared: set, requires_of=None) -> set:
+    """Direct deps of a declared package: its new version may need newer ones (pydantic 2.14 -> pydantic-core, typing-extensions)."""
+    if requires_of is None:
+        from importlib import metadata
+
+        def requires_of(name):
+            try:
+                return metadata.requires(name) or []
+            except metadata.PackageNotFoundError:
+                return []
+    names = set()
+    for parent in declared:
+        for req in requires_of(parent):
+            spec = req.split(";", 1)[0]
+            m = re.match(r"^([A-Za-z0-9._-]+)", spec.strip())
+            if m:
+                names.add(canonical(m.group(1)))
+    return names
+
+
 def main() -> int:
     freeze_path, req_path = sys.argv[1], sys.argv[2]
     declared = requirement_names(req_path)
+    declared |= direct_dependency_names(declared)
 
     kept, released = [], []
     with open(freeze_path, encoding="utf-8") as fh:
