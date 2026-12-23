@@ -32,10 +32,10 @@ router = APIRouter(prefix="/api/internal/object3d", tags=["object-3d"])
 
 BUCKET = "generation-images"
 FAL_QUEUE = "https://queue.fal.run"
-DEADLINE_S = 600
+DEADLINE_S = 780
 POLL_S = 4
 MAX_GLB_BYTES = 80 * 1024 * 1024
-HUNYUAN_MAX_INPUT_BYTES = 8 * 1024 * 1024
+HUNYUAN_MAX_INPUT_BYTES = 6 * 1024 * 1024
 HUNYUAN_FACES = 50000
 _TASKS: set = set()
 
@@ -48,7 +48,7 @@ class Engine:
 
 
 SAM3D = Engine("sam-3d-objects", "fal-ai/sam-3/3d-objects", "SAM 3D")
-HUNYUAN = Engine("hunyuan-3d-v31-pro", "fal-ai/hunyuan-3d/v3.1/pro/image-to-3d", "Hunyuan 3D")
+HUNYUAN = Engine("hunyuan-3d-v36", "hunyuan-3d/v3.6/image-to-3d", "Hunyuan 3D")
 
 
 class GenerateBody(BaseModel):
@@ -83,7 +83,7 @@ def fal_input(image_url: str, mask_url: Optional[str], prompt: Optional[str], bo
 
 
 def hunyuan_input(image_url: str) -> Dict[str, Any]:
-    return {"input_image_url": image_url, "face_count": HUNYUAN_FACES}
+    return {"image_url": image_url, "face_count": HUNYUAN_FACES, "enable_pbr": True, "texture_resolution": "2k"}
 
 
 def foreground_box(image_bytes: bytes, white: int = 235) -> Optional[Dict[str, int]]:
@@ -124,7 +124,7 @@ def choose_engine(body: GenerateBody, image_bytes: Optional[bytes]) -> Engine:
     if body.target == "scene_object" or body.mask_path or not image_bytes:
         raise PremiumNotPossible("Premium Generation works from a product photo, not from a piece of a room.")
     if len(image_bytes) > HUNYUAN_MAX_INPUT_BYTES:
-        raise PremiumNotPossible("Premium Generation takes a product photo up to 8 MB; this one is larger.")
+        raise PremiumNotPossible("Premium Generation takes a product photo up to 6 MB; this one is larger.")
     if not (body.clean_background or is_clean_shot(image_bytes)):
         raise PremiumNotPossible("Premium Generation needs a product photo on a plain white background; this photo has a scene behind the product. Use Make 3D instead.")
     return HUNYUAN

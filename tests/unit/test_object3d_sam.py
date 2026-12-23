@@ -32,7 +32,7 @@ def test_no_idol_or_splat_path_left():
 
 def test_calls_sam3d_or_hunyuan_on_fal_and_stores_glb_only():
     assert 'Engine("sam-3d-objects", "fal-ai/sam-3/3d-objects"' in _SRC
-    assert 'Engine("hunyuan-3d-v31-pro", "fal-ai/hunyuan-3d/v3.1/pro/image-to-3d"' in _SRC
+    assert 'Engine("hunyuan-3d-v36", "hunyuan-3d/v3.6/image-to-3d"' in _SRC
     assert 'out_path.endswith(".glb")' in _SRC
     assert '"model/gltf-binary"' in _SRC
 
@@ -146,7 +146,7 @@ def test_premium_runs_hunyuan_on_a_packshot_and_refuses_anything_else():
     for body, image in ((premium, scene), (room, packshot)):
         with pytest.raises(mod.PremiumNotPossible):
             mod.choose_engine(body, image)
-    assert mod.hunyuan_input("https://x/i.png") == {"input_image_url": "https://x/i.png", "face_count": 50000}
+    assert mod.hunyuan_input("https://x/i.png") == {"image_url": "https://x/i.png", "face_count": 50000, "enable_pbr": True, "texture_resolution": "2k"}
 
 
 def _glb(js_doc, binary):
