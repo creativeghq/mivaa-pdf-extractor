@@ -72,6 +72,15 @@ class UnparseableReply(ToolCallNotReturned):
     """A strict-schema reply that was not JSON. Retried once; refusals and max_tokens are not."""
 
 
+SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed"
+
+
+def _reject_schema_enforcement_failure(response: Any, label: str) -> None:
+    """Models after 5.5 stop this way when their output broke the schema: discard it, ask once more."""
+    if getattr(response, "stop_reason", None) == SCHEMA_ENFORCEMENT_FAILED:
+        raise UnparseableReply(f"{label} stopped with {SCHEMA_ENFORCEMENT_FAILED} — the reply does not match its schema")
+
+
 def _structured_output_spec(kind: str, name: str, required: Optional[List[str]]) -> Dict[str, Any]:
     """What `ai_call_logger.claude_reply_failure` checks the billed reply against."""
     return {"structured_output": {"kind": kind, "name": name, "required": list(required or [])}}
@@ -87,6 +96,7 @@ def extract_tool_input(response: Any, tool_name: str) -> Dict[str, Any]:
         raise ToolCallNotReturned(
             f"{tool_name!r} was refused by the model — a refusal is a failed call"
         )
+    _reject_schema_enforcement_failure(response, repr(tool_name))
     for block in (getattr(response, "content", None) or []):
         if getattr(block, "type", None) == "tool_use":
             if getattr(block, "name", tool_name) != tool_name:
@@ -157,7 +167,7 @@ async def call_with_tool(
     # Where forcing is a 400 the request goes out as `auto`, so a reply with no tool
     # block is possible rather than a broken contract: ask once more, never three times.
     attempts = 2 if rejects_forced_tool_choice(model) else 1
-    for attempt in range(1, attempts + 1):
+    for attempt in range(1, 3):
         response = await tracked_claude_call_async(
             task=task,
             model=model,
@@ -187,7 +197,8 @@ async def call_with_tool(
             tool_input = extract_tool_input(response, tool["name"])
             break
         except ToolCallNotReturned as e:
-            if attempt == attempts or getattr(response, "stop_reason", None) in ("refusal", "max_tokens"):
+            retryable = attempt < attempts or (attempt == 1 and isinstance(e, UnparseableReply))
+            if not retryable or getattr(response, "stop_reason", None) in ("refusal", "max_tokens"):
                 raise
             logger.warning("%s — asking once more: %s", tool["name"], e)
 
@@ -229,6 +240,7 @@ def extract_structured_output(response: Any, label: str) -> Dict[str, Any]:
         raise ToolCallNotReturned(
             f"{label} hit max_tokens before finishing its reply — the JSON ends mid-object"
         )
+    _reject_schema_enforcement_failure(response, label)
 
     text = "".join(
         str(getattr(block, "text", ""))
@@ -456,7 +468,7 @@ async def stream_with_tool(
         tool_input = extract_tool_input(response, tool["name"])
     except ToolCallNotReturned as e:
         # Sent as `auto` on these models; one non-streamed retry, same as `call_with_tool`.
-        if not rejects_forced_tool_choice(model) or response.stop_reason == "refusal":
+        if (not rejects_forced_tool_choice(model) and not isinstance(e, UnparseableReply)) or response.stop_reason == "refusal":
             raise
         logger.warning("%s — asking once more: %s", tool["name"], e)
         retried = await call_with_tool(

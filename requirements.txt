@@ -8,7 +8,7 @@
 # replaces the previous broken pytesseract/easyocr fallbacks (removed 2026-05-01).
 
 # Core FastAPI and server dependencies
-fastapi[standard]>=0.104.1
+fastapi[standard]>=0.163.2
 uvicorn[standard]>=0.24.0
 
 # PDF processing dependencies
@@ -75,7 +75,7 @@ websockets>=15.0,<16.0
 
 # Configuration and environment management
 python-dotenv>=1.2.2,<2.0.0  # 1.0.0 -> PYSEC-2026-2270 (audit #300)
-pydantic>=2.8.0
+pydantic>=2.14.2
 # 2.0.0 floor admitted 2.14.1 (PYSEC advisory). Raised to the fixed release (audit #300).
 pydantic-settings>=2.14.2; python_version>="3.8"
 

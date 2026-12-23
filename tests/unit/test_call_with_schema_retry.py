@@ -72,3 +72,31 @@ def test_a_cut_off_reply_is_not_retried():
     else:
         raise AssertionError("expected ToolCallNotReturned")
     assert len(calls) == 1
+
+
+def test_schema_enforcement_failed_is_discarded_and_asked_once_more():
+    mod, calls = _load([_reply('{"a": 1}', stop_reason="schema_enforcement_failed"), _reply('{"a": 2}')])
+    assert _run(mod).data == {"a": 2}
+    assert len(calls) == 2
+
+
+def test_two_schema_enforcement_failures_fail_the_analysis():
+    bad = _reply('{"a": 1}', stop_reason="schema_enforcement_failed")
+    mod, calls = _load([bad, bad])
+    try:
+        _run(mod)
+    except mod.UnparseableReply as e:
+        assert "schema_enforcement_failed" in str(e)
+    else:
+        raise AssertionError("a schema_enforcement_failed reply was parsed")
+    assert len(calls) == 2
+
+
+def test_forced_tool_reply_with_schema_enforcement_failed_is_never_read():
+    mod, _ = _load([])
+    reply = SimpleNamespace(stop_reason="schema_enforcement_failed", content=[SimpleNamespace(type="tool_use", name="t", input={"a": 1})])
+    try:
+        mod.extract_tool_input(reply, "t")
+    except mod.UnparseableReply:
+        return
+    raise AssertionError("a schema_enforcement_failed tool call was read")
