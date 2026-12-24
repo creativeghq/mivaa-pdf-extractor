@@ -63,7 +63,7 @@ def _quads(texture, size=(1.0, 1.0, 1.0), material=None, rotation=None):
         "images": [{"bufferView": 3, "mimeType": "image/png"}], "textures": [{"source": 0}],
         "materials": [material or {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
     }
-    return post.Glb.parse(_glb(doc, b"".join(blobs)))
+    return post.Glb.from_glb(_glb(doc, b"".join(blobs)))
 
 
 def _texture(body, leg=(20, 20, 20)):

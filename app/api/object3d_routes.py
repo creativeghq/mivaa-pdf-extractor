@@ -154,7 +154,7 @@ class ModelRefused(RuntimeError):
 def finish_glb(raw: bytes, size: Optional[Dict[str, float]], photo: Optional[bytes], mask: Optional[bytes],
                box: Optional[Dict[str, int]]) -> tuple[bytes, Dict[str, Any]]:
     """Gate, correct and slim a generated GLB. Returns the bytes to store and what was measured on the way."""
-    glb = glb_post.Glb.parse(raw)
+    glb = glb_post.Glb.from_glb(raw)
     if glb is None:
         raise ModelRefused("The 3D engine returned a file that is not a GLB mesh.")
     report: Dict[str, Any] = {}
@@ -179,7 +179,7 @@ def finish_glb(raw: bytes, size: Optional[Dict[str, float]], photo: Optional[byt
 
 def slim_glb_textures(glb: bytes, max_px: int = 2048, quality: int = 88) -> bytes:
     """Re-encode opaque embedded textures as JPEG at most `max_px` wide; anything not a GLB is returned unchanged."""
-    parsed = glb_post.Glb.parse(glb)
+    parsed = glb_post.Glb.from_glb(glb)
     if parsed is None or not glb_post.slim_textures(parsed, max_px, quality):
         return glb
     return parsed.write()

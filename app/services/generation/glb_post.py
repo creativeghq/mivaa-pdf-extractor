@@ -39,7 +39,7 @@ class Glb:
         self.views = views
 
     @classmethod
-    def parse(cls, glb: bytes) -> Optional["Glb"]:
+    def from_glb(cls, glb: bytes) -> Optional["Glb"]:
         if glb[:4] != b"glTF" or len(glb) < 20:
             return None
         jlen = struct.unpack("<I", glb[12:16])[0]
@@ -283,7 +283,7 @@ def matched_dominant(src: np.ndarray, model: np.ndarray) -> Dict[str, Any]:
     s_lab, s_means, s_lab_i = _regions(src)
     m_lab, m_means, m_lab_i = _regions(model)
     dom = int(np.bincount(m_lab_i).argmax())
-    pair = int(np.argmin(np.linalg.norm((s_means - m_means[dom]) * _L_WEIGHT, axis=1)))
+    pair = int(np.argmin(np.sqrt((((s_means - m_means[dom]) * _L_WEIGHT) ** 2).sum(1))))
     s_part, m_part = s_lab[s_lab_i == pair], m_lab[m_lab_i == dom]
     return {
         "src_mu": s_part.mean(0), "src_sd": s_part.std(0) + 1e-3,
