@@ -1,4 +1,4 @@
-"""Generated furniture is a GLB mesh on fal: SAM 3D by default, Hunyuan 3D only for paid Premium on a packshot. No splats.
+"""Generated furniture is a GLB mesh on fal: SAM 3D by default, Tripo H3.5 only for paid Premium on a packshot. No splats.
 
 The source checks run in CI (pytest only, the app cannot be imported there); the behaviour checks run
 wherever the app stack is installed.
@@ -30,9 +30,9 @@ def test_no_idol_or_splat_path_left():
         assert gone not in _SRC.lower(), gone
 
 
-def test_calls_sam3d_or_hunyuan_on_fal_and_stores_glb_only():
+def test_calls_sam3d_or_tripo_on_fal_and_stores_glb_only():
     assert 'Engine("sam-3d-objects", "fal-ai/sam-3/3d-objects"' in _SRC
-    assert 'Engine("hunyuan-3d-v36", "hunyuan-3d/v3.6/image-to-3d"' in _SRC
+    assert 'Engine("tripo-h35", "tripo3d/h3.5/image-to-3d"' in _SRC
     assert 'out_path.endswith(".glb")' in _SRC
     assert '"model/gltf-binary"' in _SRC
 
@@ -117,7 +117,7 @@ def test_clean_shot_is_selected_by_its_foreground_box():
 
 def test_sam_unless_premium_and_premium_never_quietly_becomes_sam():
     choose = _SRC[_SRC.index("def choose_engine("):_SRC.index("def slim_glb_textures(")]
-    assert choose.index("if not body.premium:\n        return SAM3D") < choose.index("return HUNYUAN")
+    assert choose.index("if not body.premium:\n        return SAM3D") < choose.index("return PREMIUM")
     assert choose.count("return SAM3D") == 1
     assert choose.count("raise PremiumNotPossible(") == 3
 
@@ -133,7 +133,7 @@ def _png(fill, size=(200, 160), box=(40, 30, 160, 130), bg=(255, 255, 255)):
     return buf.getvalue()
 
 
-def test_premium_runs_hunyuan_on_a_packshot_and_refuses_anything_else():
+def test_premium_runs_tripo_on_a_packshot_and_refuses_anything_else():
     mod = _routes()
     packshot, scene = _png((120, 100, 80)), _png((120, 100, 80), bg=(90, 110, 130))
     assert mod.is_clean_shot(packshot) and not mod.is_clean_shot(scene)
@@ -142,11 +142,13 @@ def test_premium_runs_hunyuan_on_a_packshot_and_refuses_anything_else():
     premium = mod.GenerateBody(target="product", premium=True, **kw)
     room = mod.GenerateBody(target="scene_object", premium=True, clean_background=True, **kw)
     assert mod.choose_engine(standard, packshot) is mod.SAM3D
-    assert mod.choose_engine(premium, packshot) is mod.HUNYUAN
+    assert mod.choose_engine(premium, packshot) is mod.PREMIUM
     for body, image in ((premium, scene), (room, packshot)):
         with pytest.raises(mod.PremiumNotPossible):
             mod.choose_engine(body, image)
-    assert mod.hunyuan_input("https://x/i.png") == {"image_url": "https://x/i.png", "face_count": 50000, "enable_pbr": True, "texture_resolution": "2k"}
+    body = mod.premium_input("https://x/i.png")
+    assert body["pbr"] is True and body["face_limit"] == 50000 and body["texture_quality"] == "standard"
+    assert "auto_size" not in body
 
 
 def _glb(js_doc, binary):

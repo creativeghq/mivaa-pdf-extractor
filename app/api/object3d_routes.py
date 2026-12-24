@@ -1,7 +1,7 @@
 """Object → 3D: turn an object photo into a textured GLB mesh on fal and store it.
 
-Every model is SAM 3D Objects unless the caller paid for Premium Generation, which runs Hunyuan 3D 3.1 Pro
-(sharper, ~26x the cost) and only on a product photo on white, since it cannot be told WHICH object to build.
+Every model is SAM 3D Objects unless the caller paid for Premium Generation, which runs Tripo H3.5
+(sharper, ~20x the cost) and only on a product photo on white, since it cannot be told WHICH object to build.
 The edge function `object-3d` owns auth, credits and the claim on the library row; this route only runs the
 model and writes the result back onto that row.
 """
@@ -35,8 +35,8 @@ FAL_QUEUE = "https://queue.fal.run"
 DEADLINE_S = 780
 POLL_S = 4
 MAX_GLB_BYTES = 80 * 1024 * 1024
-HUNYUAN_MAX_INPUT_BYTES = 6 * 1024 * 1024
-HUNYUAN_FACES = 50000
+PREMIUM_MAX_INPUT_BYTES = 6 * 1024 * 1024
+PREMIUM_FACES = 50000
 _TASKS: set = set()
 
 
@@ -48,7 +48,7 @@ class Engine:
 
 
 SAM3D = Engine("sam-3d-objects", "fal-ai/sam-3/3d-objects", "SAM 3D")
-HUNYUAN = Engine("hunyuan-3d-v36", "hunyuan-3d/v3.6/image-to-3d", "Hunyuan 3D")
+PREMIUM = Engine("tripo-h35", "tripo3d/h3.5/image-to-3d", "Tripo 3D")
 
 
 class GenerateBody(BaseModel):
@@ -82,8 +82,9 @@ def fal_input(image_url: str, mask_url: Optional[str], prompt: Optional[str], bo
     return body
 
 
-def hunyuan_input(image_url: str) -> Dict[str, Any]:
-    return {"image_url": image_url, "face_count": HUNYUAN_FACES, "enable_pbr": True, "texture_resolution": "2k"}
+def premium_input(image_url: str) -> Dict[str, Any]:
+    """Tripo H3.5, standard textures with PBR. auto_size stays off: its metres are a guess (a 2 m bed came back 1.3 m)."""
+    return {"image_url": image_url, "face_limit": PREMIUM_FACES, "pbr": True, "texture_quality": "standard", "orientation": "align_image"}
 
 
 def foreground_box(image_bytes: bytes, white: int = 235) -> Optional[Dict[str, int]]:
@@ -118,20 +119,20 @@ class PremiumNotPossible(ValueError):
 
 
 def choose_engine(body: GenerateBody, image_bytes: Optional[bytes]) -> Engine:
-    """SAM 3D unless the caller paid for Premium, which is Hunyuan and only works on one product on white."""
+    """SAM 3D unless the caller paid for Premium, which is Tripo and only works on one product on white."""
     if not body.premium:
         return SAM3D
     if body.target == "scene_object" or body.mask_path or not image_bytes:
         raise PremiumNotPossible("Premium Generation works from a product photo, not from a piece of a room.")
-    if len(image_bytes) > HUNYUAN_MAX_INPUT_BYTES:
+    if len(image_bytes) > PREMIUM_MAX_INPUT_BYTES:
         raise PremiumNotPossible("Premium Generation takes a product photo up to 6 MB; this one is larger.")
     if not (body.clean_background or is_clean_shot(image_bytes)):
         raise PremiumNotPossible("Premium Generation needs a product photo on a plain white background; this photo has a scene behind the product. Use Make 3D instead.")
-    return HUNYUAN
+    return PREMIUM
 
 
 def slim_glb_textures(glb: bytes, max_px: int = 2048, quality: int = 88) -> bytes:
-    """Re-encode opaque embedded textures as JPEG at most `max_px` wide: Hunyuan ships a 4096 PNG (~11 MB of a 12 MB file)."""
+    """Re-encode opaque embedded textures as JPEG at most `max_px` wide: a premium engine can ship a 4096 PNG (~11 MB of a 12 MB file)."""
     from PIL import Image
 
     if glb[:4] != b"glTF":
@@ -233,7 +234,7 @@ async def run_fal(client: httpx.AsyncClient, key: str, engine: Engine, payload: 
 
 
 async def fetch_glb(client: httpx.AsyncClient, engine: Engine, out: Dict[str, Any]) -> bytes:
-    url = ((out.get("model_glb") or {}).get("url")) or ""
+    url = ((out.get("model_glb") or out.get("model_mesh") or {}).get("url")) or ""
     if not is_fal_file_url(url):
         raise RuntimeError(f"{engine.label} returned no mesh file.")
     res = await client.get(url, follow_redirects=False)
@@ -294,7 +295,7 @@ async def _run(body: GenerateBody) -> None:
     started = time.time()
     request_id = ""
     cost = 0.0
-    engine = HUNYUAN if body.premium else SAM3D
+    engine = PREMIUM if body.premium else SAM3D
     try:
         key = require_secret("FAL_KEY")
         store = get_supabase_client().client.storage.from_(BUCKET)
@@ -302,8 +303,8 @@ async def _run(body: GenerateBody) -> None:
         engine = choose_engine(body, image)
         cost = unit_cost_usd(engine)
         image_url = store.get_public_url(body.image_path)
-        if engine is HUNYUAN:
-            payload = hunyuan_input(image_url)
+        if engine is PREMIUM:
+            payload = premium_input(image_url)
         else:
             packshot = bool(image) and not body.mask_path and (body.clean_background or is_clean_shot(image))
             box = foreground_box(image) if packshot else None
