@@ -1,4 +1,4 @@
-"""Generated furniture is a GLB mesh on fal: SAM 3D by default, Tripo H3.5 only for paid Premium on a packshot. No splats.
+"""Generated furniture is a GLB mesh on fal: SAM 3D by default, Rodin 2.5 only for paid Premium on a packshot. No splats.
 
 The source checks run in CI (pytest only, the app cannot be imported there); the behaviour checks run
 wherever the app stack is installed.
@@ -30,9 +30,10 @@ def test_no_idol_or_splat_path_left():
         assert gone not in _SRC.lower(), gone
 
 
-def test_calls_sam3d_or_tripo_on_fal_and_stores_glb_only():
+def test_calls_sam3d_or_rodin_on_fal_and_stores_glb_only():
     assert 'Engine("sam-3d-objects", "fal-ai/sam-3/3d-objects"' in _SRC
-    assert 'Engine("tripo-h35", "tripo3d/h3.5/image-to-3d"' in _SRC
+    assert 'Engine("rodin-v25", "fal-ai/hyper3d/rodin/v2.5"' in _SRC
+    assert "tripo" not in _SRC.lower() and "hunyuan" not in _SRC.lower()
     assert 'out_path.endswith(".glb")' in _SRC
     assert '"model/gltf-binary"' in _SRC
 
@@ -116,7 +117,7 @@ def test_clean_shot_is_selected_by_its_foreground_box():
 
 
 def test_sam_unless_premium_and_premium_never_quietly_becomes_sam():
-    choose = _SRC[_SRC.index("def choose_engine("):_SRC.index("def slim_glb_textures(")]
+    choose = _SRC[_SRC.index("def choose_engine("):_SRC.index("class ModelRefused(")]
     assert choose.index("if not body.premium:\n        return SAM3D") < choose.index("return PREMIUM")
     assert choose.count("return SAM3D") == 1
     assert choose.count("raise PremiumNotPossible(") == 3
@@ -133,7 +134,7 @@ def _png(fill, size=(200, 160), box=(40, 30, 160, 130), bg=(255, 255, 255)):
     return buf.getvalue()
 
 
-def test_premium_runs_tripo_on_a_packshot_and_refuses_anything_else():
+def test_premium_runs_rodin_on_a_packshot_and_refuses_anything_else():
     mod = _routes()
     packshot, scene = _png((120, 100, 80)), _png((120, 100, 80), bg=(90, 110, 130))
     assert mod.is_clean_shot(packshot) and not mod.is_clean_shot(scene)
@@ -146,9 +147,17 @@ def test_premium_runs_tripo_on_a_packshot_and_refuses_anything_else():
     for body, image in ((premium, scene), (room, packshot)):
         with pytest.raises(mod.PremiumNotPossible):
             mod.choose_engine(body, image)
-    body = mod.premium_input("https://x/i.png")
-    assert body["pbr"] is True and body["face_limit"] == 50000 and body["texture_quality"] == "standard"
-    assert "auto_size" not in body
+    body = mod.premium_input("https://x/i.png", {"width": 2.4, "depth": 0.9, "height": 0.85}, "sofa")
+    assert body["image_urls"] == ["https://x/i.png"] and body["material"] == "PBR" and body["geometry_file_format"] == "glb"
+    assert body["bbox_condition"] == {"width": 240, "height": 85, "length": 90}
+    assert "bbox_condition" not in mod.premium_input("https://x/i.png", None, None)
+
+
+def test_a_mesh_is_gated_and_finished_before_it_is_stored():
+    run = _SRC[_SRC.index("async def _run("):]
+    assert run.index("finish_glb, raw") < run.index("store.upload")
+    assert 'raise ModelRefused(wrong)' in _SRC
+    assert '"model_quality": quality' in run
 
 
 def _glb(js_doc, binary):

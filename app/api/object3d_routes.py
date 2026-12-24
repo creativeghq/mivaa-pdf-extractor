@@ -1,16 +1,15 @@
 """Object → 3D: turn an object photo into a textured GLB mesh on fal and store it.
 
-Every model is SAM 3D Objects unless the caller paid for Premium Generation, which runs Tripo H3.5
+Every model is SAM 3D Objects unless the caller paid for Premium Generation, which runs Rodin 2.5
 (sharper, ~20x the cost) and only on a product photo on white, since it cannot be told WHICH object to build.
+Every GLB then passes `glb_post`: not-metal defaults, the shape gate, colour correction, slimmer textures.
 The edge function `object-3d` owns auth, credits and the claim on the library row; this route only runs the
 model and writes the result back onto that row.
 """
 
 import asyncio
 import io
-import json
 import logging
-import struct
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -25,6 +24,7 @@ from app.config.ai_pricing import AIPricingConfig
 from app.dependencies import require_trusted_service
 from app.modules._core.cost_logger import CostAttribution, log_external_call
 from app.services.core.supabase_client import get_supabase_client
+from app.services.generation import glb_post
 from app.services.integrations.platform_secret_resolver import require_secret
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ DEADLINE_S = 780
 POLL_S = 4
 MAX_GLB_BYTES = 80 * 1024 * 1024
 PREMIUM_MAX_INPUT_BYTES = 6 * 1024 * 1024
-PREMIUM_FACES = 50000
+PREMIUM_MESH = "150K Triangle"
 _TASKS: set = set()
 
 
@@ -48,7 +48,7 @@ class Engine:
 
 
 SAM3D = Engine("sam-3d-objects", "fal-ai/sam-3/3d-objects", "SAM 3D")
-PREMIUM = Engine("tripo-h35", "tripo3d/h3.5/image-to-3d", "Tripo 3D")
+PREMIUM = Engine("rodin-v25", "fal-ai/hyper3d/rodin/v2.5", "Rodin 3D")
 
 
 class GenerateBody(BaseModel):
@@ -60,6 +60,7 @@ class GenerateBody(BaseModel):
     prompt: Optional[str] = None
     product_id: Optional[str] = None
     size_m: Optional[Dict[str, float]] = None
+    fit_size_m: Optional[Dict[str, float]] = None
     refund: Optional[Dict[str, Any]] = None
     link_object_id: Optional[str] = None
     model_finish: Optional[str] = None
@@ -82,9 +83,24 @@ def fal_input(image_url: str, mask_url: Optional[str], prompt: Optional[str], bo
     return body
 
 
-def premium_input(image_url: str) -> Dict[str, Any]:
-    """Tripo H3.5, standard textures with PBR. auto_size stays off: its metres are a guess (a 2 m bed came back 1.3 m)."""
-    return {"image_url": image_url, "face_limit": PREMIUM_FACES, "pbr": True, "texture_quality": "standard", "orientation": "align_image"}
+def premium_input(image_url: str, size: Optional[Dict[str, float]], prompt: Optional[str]) -> Dict[str, Any]:
+    """Rodin 2.5 with PBR at 150k triangles. `bbox_condition` is an object in whole units (cm here; x = width,
+    y = height, z = length), and it is what holds the piece to its stated proportions.
+    """
+    body: Dict[str, Any] = {
+        "image_urls": [image_url], "geometry_file_format": "glb", "material": "PBR",
+        "tier": "Gen-2.5-High", "quality_mesh_option": PREMIUM_MESH,
+    }
+    if prompt and prompt.strip():
+        body["prompt"] = prompt.strip()[:200]
+    dims = stated_size(size)
+    if dims:
+        body["bbox_condition"] = {
+            "width": max(1, min(2048, round(dims["width_m"] * 100))),
+            "height": max(1, min(2048, round(dims["height_m"] * 100))),
+            "length": max(1, min(2048, round(dims["depth_m"] * 100))),
+        }
+    return body
 
 
 def foreground_box(image_bytes: bytes, white: int = 235) -> Optional[Dict[str, int]]:
@@ -119,7 +135,7 @@ class PremiumNotPossible(ValueError):
 
 
 def choose_engine(body: GenerateBody, image_bytes: Optional[bytes]) -> Engine:
-    """SAM 3D unless the caller paid for Premium, which is Tripo and only works on one product on white."""
+    """SAM 3D unless the caller paid for Premium, which is Rodin and only works on one product on white."""
     if not body.premium:
         return SAM3D
     if body.target == "scene_object" or body.mask_path or not image_bytes:
@@ -131,63 +147,42 @@ def choose_engine(body: GenerateBody, image_bytes: Optional[bytes]) -> Engine:
     return PREMIUM
 
 
+class ModelRefused(RuntimeError):
+    """The engine returned a mesh that must not be shown: the run fails, is refunded and the earlier piece stays."""
+
+
+def finish_glb(raw: bytes, size: Optional[Dict[str, float]], photo: Optional[bytes], mask: Optional[bytes],
+               box: Optional[Dict[str, int]]) -> tuple[bytes, Dict[str, Any]]:
+    """Gate, correct and slim a generated GLB. Returns the bytes to store and what was measured on the way."""
+    glb = glb_post.Glb.parse(raw)
+    if glb is None:
+        raise ModelRefused("The 3D engine returned a file that is not a GLB mesh.")
+    report: Dict[str, Any] = {}
+    extent = glb_post.mesh_extent(glb)
+    if extent:
+        report["extent_m"] = [round(v, 4) for v in extent]
+        dims = stated_size(size)
+        wrong = glb_post.shape_mismatch(extent, dims) if dims else None
+        if wrong:
+            raise ModelRefused(wrong)
+    report["metal_defaults_fixed"] = glb_post.settle_materials(glb)
+    if photo is not None:
+        try:
+            report["colour"] = glb_post.correct_colour(glb, glb_post.source_pixels(photo, mask, box))
+        except Exception as e:  # noqa: BLE001
+            report["colour"] = {"measured": False, "reason": f"colour check failed: {str(e)[:160]}", "warning": glb_post.COLOUR_WARNING}
+    else:
+        report["colour"] = {"measured": False, "reason": "no photo of the object alone to read its colour from"}
+    glb_post.slim_textures(glb)
+    return glb.write(), report
+
+
 def slim_glb_textures(glb: bytes, max_px: int = 2048, quality: int = 88) -> bytes:
-    """Re-encode opaque embedded textures as JPEG at most `max_px` wide: a premium engine can ship a 4096 PNG (~11 MB of a 12 MB file)."""
-    from PIL import Image
-
-    if glb[:4] != b"glTF":
+    """Re-encode opaque embedded textures as JPEG at most `max_px` wide; anything not a GLB is returned unchanged."""
+    parsed = glb_post.Glb.parse(glb)
+    if parsed is None or not glb_post.slim_textures(parsed, max_px, quality):
         return glb
-    jlen = struct.unpack("<I", glb[12:16])[0]
-    doc = json.loads(glb[20:20 + jlen])
-    pos = 20 + jlen
-    blen = struct.unpack("<I", glb[pos:pos + 4])[0]
-    bin_ = glb[pos + 8:pos + 8 + blen]
-    views = doc.get("bufferViews") or []
-
-    def view_bytes(v: Dict[str, Any]) -> bytes:
-        start = v.get("byteOffset", 0)
-        return bin_[start:start + v["byteLength"]]
-
-    replaced: Dict[int, bytes] = {}
-    for im in doc.get("images") or []:
-        bv = im.get("bufferView")
-        if bv is None or bv in replaced:
-            continue
-        raw = view_bytes(views[bv])
-        img = Image.open(io.BytesIO(raw))
-        img.load()
-        if img.mode in ("RGBA", "LA", "PA") and img.getchannel("A").getextrema()[0] < 255:
-            continue
-        img = img.convert("RGB")
-        if max(img.size) > max_px:
-            img.thumbnail((max_px, max_px), Image.LANCZOS)
-        out = io.BytesIO()
-        img.save(out, "JPEG", quality=quality, optimize=True)
-        if out.tell() < len(raw):
-            replaced[bv] = out.getvalue()
-            im["mimeType"] = "image/jpeg"
-    if not replaced:
-        return glb
-    chunks, offset = [], 0
-    for i, v in enumerate(views):
-        data = replaced.get(i) or view_bytes(v)
-        pad = (-offset) % 4
-        chunks.append(b"\0" * pad)
-        offset += pad
-        v["byteOffset"], v["byteLength"], v["buffer"] = offset, len(data), 0
-        chunks.append(data)
-        offset += len(data)
-    new_bin = b"".join(chunks)
-    new_bin += b"\0" * ((-len(new_bin)) % 4)
-    doc["buffers"] = [{"byteLength": len(new_bin)}]
-    js = json.dumps(doc, separators=(",", ":")).encode()
-    js += b" " * ((-len(js)) % 4)
-    total = 12 + 8 + len(js) + 8 + len(new_bin)
-    return b"".join([
-        b"glTF", struct.pack("<II", 2, total),
-        struct.pack("<I", len(js)), b"JSON", js,
-        struct.pack("<I", len(new_bin)), b"BIN\0", new_bin,
-    ])
+    return parsed.write()
 
 
 def stated_size(size: Optional[Dict[str, float]]) -> Dict[str, float]:
@@ -272,7 +267,8 @@ def _refund(refund: Optional[Dict[str, Any]], reason: str, target: str, row_id: 
         logger.error("object3d refund failed for %s %s: %r", target, row_id, e)
 
 
-def _log_run(body: GenerateBody, engine: Engine, cost: float, success: bool, wall_s: float, request_id: str, error: Optional[str]) -> None:
+def _log_run(body: GenerateBody, engine: Engine, cost: float, success: bool, wall_s: float, request_id: str, error: Optional[str],
+             charged: Optional[bool] = None) -> None:
     refund = body.refund or {}
     log_external_call(
         module_slug="scene-studio",
@@ -287,7 +283,7 @@ def _log_run(body: GenerateBody, engine: Engine, cost: float, success: bool, wal
         extra_metadata={"target": body.target, "fal_request_id": request_id},
         success=success,
         error_message=error,
-        provider_charged=success,
+        provider_charged=success if charged is None else charged,
     )
 
 
@@ -295,30 +291,35 @@ async def _run(body: GenerateBody) -> None:
     started = time.time()
     request_id = ""
     cost = 0.0
+    charged = False
     engine = PREMIUM if body.premium else SAM3D
     try:
         key = require_secret("FAL_KEY")
         store = get_supabase_client().client.storage.from_(BUCKET)
-        image = None if body.target == "scene_object" and body.mask_path else await asyncio.to_thread(store.download, body.image_path)
+        image = await asyncio.to_thread(store.download, body.image_path)
+        mask = await asyncio.to_thread(store.download, body.mask_path) if body.mask_path else None
         engine = choose_engine(body, image)
         cost = unit_cost_usd(engine)
         image_url = store.get_public_url(body.image_path)
+        size = body.size_m or body.fit_size_m
+        packshot = not body.mask_path and (body.clean_background or is_clean_shot(image))
+        box = foreground_box(image) if packshot else None
         if engine is PREMIUM:
-            payload = premium_input(image_url)
+            payload = premium_input(image_url, size, body.prompt)
         else:
-            packshot = bool(image) and not body.mask_path and (body.clean_background or is_clean_shot(image))
-            box = foreground_box(image) if packshot else None
             payload = fal_input(image_url, store.get_public_url(body.mask_path) if body.mask_path else None, body.prompt, box)
         async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=30.0)) as client:
             request_id, out = await run_fal(client, key, engine, payload)
             raw = await fetch_glb(client, engine, out)
-        glb = await asyncio.to_thread(slim_glb_textures, raw)
+        charged = True
+        photo = image if (mask is not None or packshot) else None
+        glb, checks = await asyncio.to_thread(finish_glb, raw, size, photo, mask, box)
         await asyncio.to_thread(store.upload, body.out_path, glb, {"content-type": "model/gltf-binary", "upsert": "true"})
         wall_s = round(time.time() - started, 1)
         _log_run(body, engine, cost, True, wall_s, request_id, None)
         quality = {
             "bytes": len(glb), "raw_bytes": len(raw), "fal_request_id": request_id,
-            "objects": len(out.get("metadata") or []), "wall_s": wall_s,
+            "objects": len(out.get("metadata") or []), "wall_s": wall_s, **checks,
         }
         now = datetime.now(timezone.utc).isoformat()
         if body.target in ("product", "variant"):
@@ -330,18 +331,18 @@ async def _run(body: GenerateBody) -> None:
             if body.link_object_id:
                 _mark("scene_object", body.link_object_id, {
                     "model_status": "ready", "model_storage_path": body.out_path, "model_error": None,
-                    "model_finish": body.model_finish, "model_updated_at": now,
+                    "model_finish": body.model_finish, "model_updated_at": now, "model_quality": quality,
                 })
         else:
             _mark("scene_object", body.row_id, {
                 "model_status": "ready", "model_storage_path": body.out_path, "model_error": None,
-                "model_finish": body.model_finish, "model_updated_at": now,
+                "model_finish": body.model_finish, "model_updated_at": now, "model_quality": quality,
             })
         logger.info("object3d %s %s ready via %s %s", body.target, body.row_id, engine.model_key, quality)
     except Exception as e:  # noqa: BLE001
         logger.warning("object3d %s %s failed: %r", body.target, body.row_id, e)
         msg = str(e)[:500]
-        _log_run(body, engine, cost, False, time.time() - started, request_id, msg)
+        _log_run(body, engine, cost, False, time.time() - started, request_id, msg, charged)
         _refund(body.refund, msg, body.target, body.row_id)
         if body.previous_path and body.target in ("product", "variant"):
             _mark(body.target, body.row_id, {"status": "ready", "storage_path": body.previous_path, "error": msg})
