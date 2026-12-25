@@ -62,6 +62,10 @@ PAGE_RENDER_BUCKET = "pdf-tiles"
 #: almost nothing regardless of its pixel dimensions.
 MIN_RENDER_BYTES = 3_000
 
+#: The cached copy is a JPEG: nothing reads it back, and a lossless page render
+#: averaged 1.6 MB. The vector is still built from the PNG pixels.
+CACHE_JPEG_QUALITY = 85
+
 #: Voyage truncates at 32k tokens per input, and the image consumes most of the
 #: budget. Cap the text so a text-dense page cannot push the IMAGE out of the payload
 #: — losing the image would silently turn this into a worse text embedding.
@@ -70,7 +74,7 @@ MAX_PAGE_TEXT_CHARS = 8_000
 
 def page_storage_path(document_id: str, page_number: int) -> str:
     """Storage path for a page render. One definition — see the prefix note above."""
-    return f"extracted/{document_id}/pages/page-{int(page_number):04d}.png"
+    return f"extracted/{document_id}/pages/page-{int(page_number):04d}.jpg"
 
 
 class PageEmbeddingService:
@@ -391,14 +395,14 @@ class PageEmbeddingService:
             out[page_no] = joined[:MAX_PAGE_TEXT_CHARS]
         return out
 
-    def _render_page(self, pdf, page_number: int, dpi: int) -> Optional[Tuple[bytes, int, int]]:
-        """Render one page to PNG. Synchronous — callers run it off the event loop."""
+    def _render_page(self, pdf, page_number: int, dpi: int) -> Optional[Tuple[bytes, bytes, int, int]]:
+        """Render one page to (PNG, JPEG). Synchronous — callers run it off the event loop."""
         import fitz
 
         page = pdf[page_number - 1]
         zoom = dpi / 72.0
         pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-        return pix.tobytes("png"), pix.width, pix.height
+        return pix.tobytes("png"), pix.tobytes("jpg", jpg_quality=CACHE_JPEG_QUALITY), pix.width, pix.height
 
     async def _embed_one_page(
         self,
@@ -428,7 +432,7 @@ class PageEmbeddingService:
             await self._record(document_id, workspace_id, page_number, "failed", error="render returned nothing")
             return "failed"
 
-        png_bytes, width, height = rendered
+        png_bytes, jpg_bytes, width, height = rendered
 
         if len(png_bytes) < MIN_RENDER_BYTES and not (page_text or "").strip():
             # Blank AND textless. 'skipped' rather than 'failed': there is nothing to
@@ -441,7 +445,7 @@ class PageEmbeddingService:
             return "skipped"
 
         storage_path = page_storage_path(document_id, page_number)
-        uploaded = await self._upload_render(storage_path, png_bytes)
+        uploaded = await self._upload_render(storage_path, jpg_bytes)
 
         result = await self.embeddings.generate_page_embedding(
             image_base64=base64.b64encode(png_bytes).decode("ascii"),
@@ -494,22 +498,22 @@ class PageEmbeddingService:
         )
         return "embedded"
 
-    async def _upload_render(self, storage_path: str, png_bytes: bytes) -> bool:
+    async def _upload_render(self, storage_path: str, jpg_bytes: bytes) -> bool:
         """Cache the render. Non-fatal: the embedding is the deliverable, and a page we
         embedded but could not cache is still searchable — it just costs a re-render if
         we ever re-embed."""
         try:
             await asyncio.to_thread(
                 self.supabase.client.storage.from_(PAGE_RENDER_BUCKET).upload,
-                storage_path, png_bytes,
-                {"content-type": "image/png", "upsert": "true"},
+                storage_path, jpg_bytes,
+                {"content-type": "image/jpeg", "upsert": "true"},
             )
             return True
         except Exception:
             try:
                 await asyncio.to_thread(
                     self.supabase.client.storage.from_(PAGE_RENDER_BUCKET).update,
-                    storage_path, png_bytes, {"content-type": "image/png"},
+                    storage_path, jpg_bytes, {"content-type": "image/jpeg"},
                 )
                 return True
             except Exception as e:
