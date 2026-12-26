@@ -63,7 +63,9 @@ jobs:
           modal deploy modal_app/paddleocr_vl.py
           echo "Deploying modal_app/slig.py to Modal (app: slig)…"
           modal deploy modal_app/slig.py
+          echo "Deploying modal_app/video_render.py to Modal (app: video-render)…"
+          modal deploy modal_app/video_render.py
           echo "✅ Modal deploy complete."
           echo "## 🧩 Modal Deploy" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Deployed \`modal_app/paddleocr_vl.py\` (app \`paddleocr-vl\`) and \`modal_app/slig.py\` (app \`slig\`) to Modal." >> "$GITHUB_STEP_SUMMARY"
+          echo "Deployed \`modal_app/paddleocr_vl.py\` (app \`paddleocr-vl\`) \`modal_app/slig.py\` (app \`slig\`) and \`modal_app/video_render.py\` (app \`video-render\`) to Modal." >> "$GITHUB_STEP_SUMMARY"
