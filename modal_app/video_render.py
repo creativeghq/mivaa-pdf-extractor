@@ -1,5 +1,6 @@
 """Modal deployment: turns one HTML scene (`window.__scene.seek(t)`) into an MP4, on CPU."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -18,6 +19,10 @@ MAX_CUES = 60
 # The scene may load only our own storage and the pinned font files.
 ALLOWED_HOSTS = {"bgbavxtjlbvgplozizxu.supabase.co", "cdn.jsdelivr.net"}
 SOUND_HOST = "https://app.materialshub.gr/static/video-sounds/"
+MUSIC_HOST = "https://app.materialshub.gr/static/video-music/"
+STORAGE_PREFIX = "https://bgbavxtjlbvgplozizxu.supabase.co/storage/v1/object/public/"
+CLIP_HOST = "clip.local"
+MAX_CLIP_BYTES = 100 * 1024 * 1024
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -26,6 +31,36 @@ image = (
     .run_commands("playwright install --with-deps chromium")
 )
 app = modal.App("video-render")
+
+
+def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: float, out: Path) -> dict[str, dict]:
+    """Chromium here has no MP4 decoder, so each clip becomes numbered JPEGs at the output rate."""
+    import httpx
+
+    clips = {}
+    for n, url in enumerate(urls):
+        if not url.startswith(STORAGE_PREFIX):
+            raise ValueError("A clip must be stored on the platform.")
+        folder = out / f"clip{n}"
+        folder.mkdir()
+        source, size = folder / "source", 0
+        with httpx.stream("GET", url, timeout=60) as res, source.open("wb") as f:
+            if res.status_code != 200:
+                raise RuntimeError(f"A clip did not load ({res.status_code}).")
+            for chunk in res.iter_bytes():
+                size += len(chunk)
+                if size > MAX_CLIP_BYTES:
+                    raise RuntimeError("A clip is larger than 100 MB.")
+                f.write(chunk)
+        done = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-t", f"{duration}",
+             "-vf", f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase", "-q:v", "2", str(folder / "%d.jpg")],
+            capture_output=True, text=True, timeout=180)
+        count = len(list(folder.glob("*.jpg")))
+        if done.returncode != 0 or not count:
+            raise RuntimeError(f"A clip could not be read: {done.stderr[-200:]}")
+        clips[url] = {"base": f"https://{CLIP_HOST}/{n}/", "count": count, "fps": fps}
+    return clips
 
 
 def _shoot(html: str, width: int, height: int, fps: int, frames: list[int], out: Path) -> list[dict]:
@@ -37,7 +72,10 @@ def _shoot(html: str, width: int, height: int, fps: int, frames: list[int], out:
 
     def route(r):
         url = urlparse(r.request.url)
-        if url.scheme in ("data", "blob", "about") or (url.scheme == "https" and url.hostname in ALLOWED_HOSTS):
+        if url.hostname == CLIP_HOST:
+            clip, frame = url.path.strip("/").split("/")
+            r.fulfill(path=out / f"clip{int(clip)}" / f"{int(frame.removesuffix('.jpg'))}.jpg", content_type="image/jpeg")
+        elif url.scheme in ("data", "blob", "about") or (url.scheme == "https" and url.hostname in ALLOWED_HOSTS):
             r.continue_()
         else:
             r.abort()
@@ -54,7 +92,7 @@ def _shoot(html: str, width: int, height: int, fps: int, frames: list[int], out:
             if error or failed:
                 raise RuntimeError(f"The scene could not be drawn: {'a file did not load: ' + failed[0] if failed else error}")
             for i in frames:
-                page.evaluate("t => window.__scene.seek(t)", i / fps)
+                page.evaluate("async t => { window.__scene.seek(t); await Promise.all([...document.images].map((i) => i.decode())); }", i / fps)
                 page.screenshot(path=str(out / f"{i:05d}.jpg"), type="jpeg", quality=95)
             return page.evaluate("window.__scene.cues || []")
         finally:
@@ -76,7 +114,19 @@ def _sound_files(cues: list[dict], out: Path) -> dict[str, Path]:
     return files
 
 
-def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds: dict[str, Path], ffmpeg: str = "ffmpeg") -> bytes:
+def _music_file(name: str, out: Path) -> Path:
+    import httpx
+
+    res = httpx.get(f"{MUSIC_HOST}{name}.mp3", timeout=30)
+    if res.status_code != 200 or not res.headers.get("content-type", "").startswith("audio/"):
+        raise RuntimeError(f"The music track {name} is not published.")
+    path = out / "music.mp3"
+    path.write_bytes(res.content)
+    return path
+
+
+def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds: dict[str, Path],
+           music: tuple[Path, float] | None = None, ffmpeg: str = "ffmpeg") -> bytes:
     """Always writes an audio track: some networks reject a video that has none."""
     args = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(frame_dir / "%05d.jpg"),
             "-f", "lavfi", "-t", f"{duration}", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -87,6 +137,12 @@ def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds:
         filters.append(f"[{n + 2}:a]aresample=48000,volume={gain},adelay={int(float(cue['at']) * 1000)}:all=1,"
                        f"aformat=channel_layouts=stereo[s{n}]")
         labels.append(f"[s{n}]")
+    if music:
+        args += ["-stream_loop", "-1", "-i", str(music[0])]
+        fade = min(1.5, duration / 4)
+        filters.append(f"[{len(cues) + 2}:a]aresample=48000,atrim=0:{duration},volume={music[1]},"
+                       f"afade=t=out:st={duration - fade}:d={fade},aformat=channel_layouts=stereo[m]")
+        labels.append("[m]")
     filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0,alimiter=limit=0.9[a]")
     target = frame_dir / "out.mp4"
     args += ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]",
@@ -105,12 +161,15 @@ def render(job: dict) -> bytes:
     count = round(duration * fps)
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
+        clips = _clip_frames(job["clips"], job["width"], job["height"], fps, duration, out)
+        html = job["html"].replace("<head>", f"<head><script>window.__clips={json.dumps(clips)}</script>", 1)
+        music = (_music_file(job["music"], out), job["music_gain"]) if job["music"] else None
         with ThreadPoolExecutor(WORKERS) as pool:
-            shots = [pool.submit(_shoot, job["html"], job["width"], job["height"], fps, list(range(w, count, WORKERS)), out)
+            shots = [pool.submit(_shoot, html, job["width"], job["height"], fps, list(range(w, count, WORKERS)), out)
                      for w in range(WORKERS)]
             drawn = [s.result() for s in shots]
         cues = drawn[0][:MAX_CUES] if job["sound"] else []
-        return encode(out, fps, duration, cues, _sound_files(cues, out))
+        return encode(out, fps, duration, cues, _sound_files(cues, out), music)
 
 
 @app.function(image=image, scaledown_window=60, max_containers=2, secrets=[modal.Secret.from_name("video-render-key")])
@@ -130,6 +189,9 @@ def web():
         fps: int = Field(ge=12, le=30)
         duration: float = Field(gt=0, le=MAX_SECONDS)
         sound: bool
+        music: str | None = Field(default=None, pattern=r"^[a-z0-9-]{2,60}$")
+        music_gain: float = Field(default=0.45, ge=0, le=1)
+        clips: list[str] = Field(default_factory=list, max_length=5)
 
     def key(authorization: str = Header(default="")):
         # Only the hash is stored here; the key itself lives in the platform's secret store.
