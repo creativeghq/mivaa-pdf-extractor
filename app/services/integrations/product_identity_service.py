@@ -223,12 +223,12 @@ def facets_from_catalog(product_row: Optional[Dict[str, Any]]) -> Optional[Query
     # set, the page is a different SKU within the same collection.
     sku_tokens: List[str] = []
     commercial = meta.get("commercial") or {}
-    sku_codes = commercial.get("sku_codes") or {}
+    sku_codes = meta.get("sku_codes") or commercial.get("sku_codes") or {}
     if isinstance(sku_codes, dict):
         for v in sku_codes.values():
             if v:
                 sku_tokens.append(normalize_model_token(str(v)))
-    vision_variants = commercial.get("vision_variants") or []
+    vision_variants = meta.get("vision_variants") or commercial.get("vision_variants") or []
     if isinstance(vision_variants, list):
         for vv in vision_variants:
             if isinstance(vv, dict) and vv.get("sku"):
