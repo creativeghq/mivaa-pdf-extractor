@@ -80,7 +80,7 @@ def _brand_of(product: Dict[str, Any]) -> Optional[str]:
     metadata = product.get("metadata") or {}
     for candidate in (
         attributes.get("manufacturer"), attributes.get("brand"),
-        metadata.get("brand"), metadata.get("manufacturer"),
+        metadata.get("brand"), metadata.get("factory_name"), metadata.get("manufacturer"),
     ):
         if candidate:
             return candidate

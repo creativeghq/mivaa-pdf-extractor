@@ -260,7 +260,7 @@ def facets_from_catalog(product_row: Optional[Dict[str, Any]]) -> Optional[Query
         if first and first.get("metric_cm"):
             variants["size"] = str(first["metric_cm"])
     # Forward-compat flat keys
-    for k in ("color", "size"):
+    for k in ("finish", "color", "size"):
         v = meta.get(k)
         if v and k not in variants and not isinstance(v, list):
             variants[k] = str(v)

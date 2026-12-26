@@ -1,10 +1,8 @@
 """
 Metadata Consolidation Service
 
-Consolidates metadata from multiple sources:
-1. AI text extraction (DynamicMetadataExtractor)
-2. Visual metadata (from embeddings)
-3. Factory defaults (from catalog)
+Consolidates metadata from AI text extraction and catalog factory defaults. Facts read off
+product images come from the stage-4 vision rollup, not from here.
 
 This service implements Stage 4 metadata consolidation.
 """
@@ -28,20 +26,13 @@ class MetadataConsolidationService:
     def consolidate_metadata(
         self,
         ai_metadata: Optional[Dict[str, Any]] = None,
-        visual_metadata: Optional[Dict[str, Any]] = None,
         factory_defaults: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
-        Consolidate metadata from multiple sources with priority-based merging.
-
-        Priority order (highest to lowest):
-        1. AI text extraction (most reliable for text-based fields)
-        2. Visual metadata (reliable for visual properties)
-        3. Factory defaults (fallback values)
+        Consolidate metadata: AI text extraction wins over factory defaults.
 
         Args:
             ai_metadata: Metadata from AI text extraction
-            visual_metadata: Metadata from visual embeddings
             factory_defaults: Default metadata from catalog
 
         Returns:
@@ -62,38 +53,6 @@ class MetadataConsolidationService:
                             "source": "factory_default",
                             "confidence": 0.5
                         }
-
-            # Merge visual metadata (medium priority)
-            if visual_metadata:
-                for key, value_data in visual_metadata.items():
-                    if isinstance(value_data, dict) and 'primary' in value_data:
-                        # Visual metadata has structure: {"primary": "value", "confidence": 0.88}
-                        value = value_data.get('primary')
-                        confidence = value_data.get('confidence', 0.8)
-
-                        if value is not None:
-                            # Special handling for color field
-                            if key == "color":
-                                # Don't add to main "color" field (will be handled in AI text section)
-                                # Just store as visual_color_detected if no AI text color exists
-                                if "color" not in consolidated:
-                                    # No AI text colors, use visual color as fallback
-                                    consolidated["visual_color_detected"] = value
-                                    extraction_metadata["visual_color_detected"] = {
-                                        "source": "visual_embedding",
-                                        "confidence": confidence,
-                                        "secondary_values": value_data.get('secondary', [])
-                                    }
-                            else:
-                                # Only override if confidence is higher or field doesn't exist
-                                existing_confidence = extraction_metadata.get(key, {}).get('confidence', 0.0)
-                                if confidence >= existing_confidence:
-                                    consolidated[key] = value
-                                    extraction_metadata[key] = {
-                                        "source": "visual_embedding",
-                                        "confidence": confidence,
-                                        "secondary_values": value_data.get('secondary', [])
-                                    }
 
             # Merge AI text extraction (highest priority)
             if ai_metadata:
@@ -118,16 +77,6 @@ class MetadataConsolidationService:
                                 "confidence": 0.95
                             }
 
-                            # If visual metadata detected a color, add it as visual_color_detected
-                            if visual_metadata and "color" in visual_metadata:
-                                visual_color_data = visual_metadata["color"]
-                                if isinstance(visual_color_data, dict) and 'primary' in visual_color_data:
-                                    consolidated["visual_color_detected"] = visual_color_data.get('primary')
-                                    extraction_metadata["visual_color_detected"] = {
-                                        "source": "visual_embedding",
-                                        "confidence": visual_color_data.get('confidence', 0.8),
-                                        "secondary_values": visual_color_data.get('secondary', [])
-                                    }
                         else:
                             # AI text extraction always wins (highest confidence)
                             consolidated[key] = value
@@ -140,21 +89,15 @@ class MetadataConsolidationService:
             consolidated['_extraction_metadata'] = extraction_metadata
             consolidated['_consolidation_timestamp'] = datetime.utcnow().isoformat()
 
-            # Log color consolidation details
-            if "color" in consolidated or "visual_color_detected" in consolidated:
-                colors_info = []
-                if "color" in consolidated:
-                    colors_info.append(f"color={consolidated['color']}")
-                if "visual_color_detected" in consolidated:
-                    colors_info.append(f"visual_detected={consolidated['visual_color_detected']}")
-                logger.info(f"🎨 Color consolidation: {', '.join(colors_info)}")
+            if "color" in consolidated:
+                logger.info(f"🎨 Color consolidation: color={consolidated['color']}")
 
             logger.info(f"✅ Consolidated {len(consolidated)} metadata fields from {self._count_sources(extraction_metadata)} sources")
             return consolidated
 
         except Exception as e:
             logger.error(f"❌ Failed to consolidate metadata: {e}")
-            return ai_metadata or visual_metadata or factory_defaults or {}
+            return ai_metadata or factory_defaults or {}
 
     def _count_sources(self, extraction_metadata: Dict[str, Any]) -> int:
         """Count unique sources in extraction metadata."""

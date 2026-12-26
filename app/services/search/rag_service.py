@@ -1627,8 +1627,8 @@ class RAGService:
 
             # Collection name (high weight)
             design = metadata.get('design')
-            collection = None
-            if isinstance(design, dict):
+            collection = metadata.get('collection') if isinstance(metadata.get('collection'), str) else None
+            if not collection and isinstance(design, dict):
                 coll_obj = design.get('collection')
                 if isinstance(coll_obj, dict):
                     collection = coll_obj.get('value')

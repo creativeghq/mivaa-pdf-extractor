@@ -2141,14 +2141,17 @@ async def document_extraction_status(
             "packaging.m2_per_box",
             "packaging.weight_per_box_kg",
             "packaging.boxes_per_pallet",
-            "appearance.primary_color_hex",
+            "color",
             "performance.slip_resistance",
             "performance.pei_rating",
             "compliance.certifications",
-            "application.application",
+            "application",
         ]
 
         def _get_nested(md: Dict[str, Any], path: str) -> Any:
+            # Metadata is flat now; a section path also accepts its leaf at the top level.
+            if "." in path and (md or {}).get(path.rsplit(".", 1)[1]) not in (None, "", [], {}):
+                return md[path.rsplit(".", 1)[1]]
             cur: Any = md
             for part in path.split("."):
                 if not isinstance(cur, dict):

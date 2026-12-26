@@ -652,15 +652,6 @@ async def create_single_product(
     if catalog.catalog_factory_group and not multi_brand:
         factory_defaults['factory_group_name'] = catalog.catalog_factory_group
 
-    # ✨ NEW: Fetch visual metadata from product images
-    visual_metadata = await _fetch_visual_metadata_for_product(
-        document_id=document_id,
-        product_name=product.name,
-        image_indices=product.image_indices,
-        supabase=supabase,
-        logger=logger
-    )
-
     # Fetch the canonical spec field taxonomy ONCE per product creation.
     # Used for both icon metadata rollup AND the embedding text builder
     # so they agree on what counts as a "spec field".
@@ -687,7 +678,6 @@ async def create_single_product(
         consolidation_service = MetadataConsolidationService()
         consolidated_metadata = consolidation_service.consolidate_metadata(
             ai_metadata=ai_metadata,
-            visual_metadata=visual_metadata,
             factory_defaults=factory_defaults
         )
 
@@ -1126,72 +1116,6 @@ async def create_single_product(
         }
     else:
         raise Exception(f"Failed to create product {product.name} in database")
-
-
-async def _fetch_visual_metadata_for_product(
-    document_id: str,
-    product_name: str,
-    image_indices: Optional[List[int]],
-    supabase: Any,
-    logger: logging.Logger
-) -> Dict[str, Any]:
-    """
-    Fetch and aggregate visual metadata from product images.
-
-    Args:
-        document_id: Document identifier
-        product_name: Product name
-        image_indices: List of image indices for this product
-        supabase: Supabase client
-        logger: Logger instance
-
-    Returns:
-        Aggregated visual metadata from all product images
-    """
-    try:
-        if not image_indices or len(image_indices) == 0:
-            logger.debug(f"   ℹ️ No images for product {product_name}, skipping visual metadata")
-            return {}
-
-        images_response = supabase.client.table('document_images') \
-            .select('id, metadata') \
-            .eq('document_id', document_id) \
-            .in_('page_number', image_indices) \
-            .execute()
-
-        if not images_response.data:
-            logger.debug(f"   ℹ️ No images found in database for product {product_name}")
-            return {}
-
-        # Aggregate visual metadata from all images
-        aggregated_visual_metadata = {}
-        images_with_visual_data = 0
-
-        for image in images_response.data:
-            image_metadata = image.get('metadata', {})
-            visual_analysis = image_metadata.get('visual_analysis', {})
-
-            if visual_analysis:
-                images_with_visual_data += 1
-                # Merge visual metadata (take highest confidence values)
-                for key, value_data in visual_analysis.items():
-                    if isinstance(value_data, dict) and 'primary' in value_data:
-                        confidence = value_data.get('confidence', 0.0)
-                        existing_confidence = aggregated_visual_metadata.get(key, {}).get('confidence', 0.0)
-
-                        if confidence > existing_confidence:
-                            aggregated_visual_metadata[key] = value_data
-
-        if images_with_visual_data > 0:
-            logger.info(f"   ✅ Aggregated visual metadata from {images_with_visual_data} images")
-        else:
-            logger.debug(f"   ℹ️ No visual metadata found in images for product {product_name}")
-
-        return aggregated_visual_metadata
-
-    except Exception as e:
-        logger.warning(f"   ⚠️ Failed to fetch visual metadata: {e}")
-        return {}
 
 
 # ────────────────────────────────────────────────────────────────────────── #

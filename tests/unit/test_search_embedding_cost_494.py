@@ -86,9 +86,19 @@ def test_category_filter_reads_the_column_the_attribute_and_the_registry_id():
     )
     assert preds == [
         "category.ilike.tiles,attributes->>material_category.ilike.tiles,"
+        "metadata->>material_category.ilike.tiles,"
         "category_id.in.(11111111-1111-1111-1111-111111111111)"
     ]
     assert applied == {"categories": ["tiles"]}
+
+
+def test_a_flat_metadata_key_is_a_filter_not_ignored():
+    preds, applied, ignored = filters.build_filter_predicates(
+        {"metadata.pattern": "herringbone", "metadata.collection": "Van Gogh"}
+    )
+    assert preds == ["metadata->>pattern.ilike.*herringbone*", "metadata->>collection.ilike.*Van Gogh*"]
+    assert applied == {"metadata.pattern": ["herringbone"], "metadata.collection": ["Van Gogh"]}
+    assert ignored == {}
 
 
 def test_free_metadata_keys_are_reported_not_silently_boosted():

@@ -603,8 +603,7 @@ class RealImageAnalysisService:
             properties["texture"] = analysis.get("textures", [None])[0] if analysis.get("textures") else None
             properties["finish"] = analysis.get("finish") or analysis.get("properties", {}).get("finish")
             properties["pattern"] = analysis.get("surface_pattern") or analysis.get("pattern") or analysis.get("properties", {}).get("pattern")
-            # `composition` isn't on the canonical schema; legacy nested location only.
-            properties["composition"] = analysis.get("composition") or analysis.get("properties", {}).get("composition")
+            properties["composition"] = analysis.get("material_type") or analysis.get("composition") or analysis.get("properties", {}).get("composition")
             properties["confidence"] = analysis.get("confidence", 0.0)
 
         # Enhance with Claude validation
@@ -649,7 +648,7 @@ class RealImageAnalysisService:
             properties["texture"] = src.get("textures", [None])[0] if src.get("textures") else None
             properties["finish"] = src.get("finish") or src.get("properties", {}).get("finish")
             properties["pattern"] = src.get("surface_pattern") or src.get("pattern") or src.get("properties", {}).get("pattern")
-            properties["composition"] = src.get("composition") or src.get("properties", {}).get("composition")
+            properties["composition"] = src.get("material_type") or src.get("composition") or src.get("properties", {}).get("composition")
             properties["confidence"] = src.get("confidence", 0.0)
 
         if vision_result.get("success") and vision_result.get("analysis"):

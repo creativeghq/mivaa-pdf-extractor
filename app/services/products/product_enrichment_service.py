@@ -80,7 +80,7 @@ class ProductEnrichmentService:
             enhanced_description = await self._generate_enhanced_description(
                 product_data=product_data,
                 material_properties=material_properties,
-                image_analysis=related_images[0].get('analysis', {}) if related_images else {}
+                image_analysis=(related_images[0].get('vision_analysis') or {}) if related_images else {}
             )
             
             # Step 4: Create product embedding
@@ -183,24 +183,21 @@ class ProductEnrichmentService:
             confidences = []
             
             for image in related_images:
-                # Get material properties from image analysis
-                material_props = image.get('material_properties', {})
-                
-                if material_props:
-                    # Collect unique values
-                    if material_props.get('color'):
-                        combined_properties["colors"].append(material_props['color'])
-                    if material_props.get('finish'):
-                        combined_properties["finishes"].append(material_props['finish'])
-                    if material_props.get('pattern'):
-                        combined_properties["patterns"].append(material_props['pattern'])
-                    if material_props.get('texture'):
-                        combined_properties["textures"].append(material_props['texture'])
-                    if material_props.get('composition'):
-                        combined_properties["materials"].append(material_props['composition'])
-                    
-                    confidences.append(material_props.get('confidence', 0.0))
-            
+                va = image.get('vision_analysis') or {}
+                if not isinstance(va, dict) or not va:
+                    continue
+                colors = va.get('colors')
+                if isinstance(colors, list):
+                    combined_properties["colors"].extend(c for c in colors if isinstance(c, str) and c)
+                for key, bucket in (("finish", "finishes"), ("surface_pattern", "patterns"), ("material_type", "materials")):
+                    if isinstance(va.get(key), str) and va[key]:
+                        combined_properties[bucket].append(va[key])
+                textures = va.get('textures')
+                if isinstance(textures, list):
+                    combined_properties["textures"].extend(t for t in textures if isinstance(t, str) and t)
+                if isinstance(va.get('confidence'), (int, float)):
+                    confidences.append(float(va['confidence']))
+
             # Remove duplicates and calculate average confidence
             combined_properties["colors"] = list(set(combined_properties["colors"]))
             combined_properties["finishes"] = list(set(combined_properties["finishes"]))

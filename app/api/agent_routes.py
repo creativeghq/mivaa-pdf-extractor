@@ -277,7 +277,7 @@ def _log(supabase, run_id: str, level: str, message: str, data: Optional[Dict] =
 #: canonicalizer (invariant 8). `description` is the one real column either agent
 #: writes; every other value belongs in `attributes`, per the field registry.
 ENRICHMENT_FACETS = ("material_category", "keywords")
-TAGGER_FACETS = ("material_type", "color", "finish", "application", "tags")
+TAGGER_FACETS = ("material", "color", "finish", "application", "tags")
 
 #: Forced-tool schemas (#32). These two handlers asked for JSON in the prompt and then
 #: REPAIRED the reply — `.lstrip("```json").rstrip("```")` — before writing the result
@@ -307,13 +307,13 @@ TAGGER_TOOL = {
     "input_schema": {
         "type": "object",
         "properties": {
-            "material_type": {"type": "string"},
+            "material": {"type": "string"},
             "color": {"type": "string"},
             "finish": {"type": "string"},
             "application": {"type": "string"},
             "tags": {"type": "array", "items": {"type": "string"}},
         },
-        "required": ["material_type"],
+        "required": ["material"],
     },
 }
 
@@ -460,7 +460,7 @@ async def handle_product_enrichment(
                 max_tokens=512,
                 system=system,
                 messages=[{"role": "user", "content": _product_record(
-                    product, material=attributes.get("material_type"))}],
+                    product, material=attributes.get("material"))}],
                 tool=enrichment_tool,
                 job_id=req.run_id,
                 workspace_id=workspace_id,
@@ -536,7 +536,7 @@ async def handle_material_tagger(
     else:
         products = [
             p for p in candidates
-            if not (p.get("attributes") or {}).get("material_type")
+            if not (p.get("attributes") or {}).get("material")
             or not (p.get("attributes") or {}).get("tags")
         ][:batch_size]
 

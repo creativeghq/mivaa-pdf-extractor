@@ -70,7 +70,7 @@ class RealQualityScoringService:
                 analysis_completeness += 0.33
             if image_data.get('claude_validation'):
                 analysis_completeness += 0.33
-            if image_data.get('clip_embedding'):
+            if image_data.get('has_slig_embedding'):
                 analysis_completeness += 0.34
             metrics['analysis_completeness'] = analysis_completeness
             
@@ -79,8 +79,10 @@ class RealQualityScoringService:
             metrics['dimensions_quality'] = dimensions_quality
             
             # 3. Material Properties (0-1)
-            material_properties = image_data.get('material_properties', {})
-            properties_score = min(1.0, len(material_properties) / 5)  # 5 properties = 1.0
+            va = image_data.get('vision_analysis') or {}
+            va = va if isinstance(va, dict) else {}
+            present = sum(1 for k in ('material_type', 'colors', 'finish', 'surface_pattern', 'textures') if va.get(k))
+            properties_score = present / 5
             metrics['material_properties'] = properties_score
             
             # 4. Embedding Coverage (0-1)

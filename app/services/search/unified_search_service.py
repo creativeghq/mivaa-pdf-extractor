@@ -272,11 +272,10 @@ class UnifiedSearchService:
                 "style": "attributes.style",
                 "material_type": "attributes.material_category",
                 # Non-canonical fields stay in metadata (identifiers / freeform)
-                "pattern": "appearance.pattern",
-                "designer": "design.designers",
-                "collection": "design.collection",
-                "properties": "material_properties",
-                "factory": "factory_name",
+                "pattern": "metadata.pattern",
+                "designer": "metadata.designer",
+                "collection": "metadata.collection",
+                "factory": "metadata.factory_name",
                 "dimensions": "dimensions",
             }
 

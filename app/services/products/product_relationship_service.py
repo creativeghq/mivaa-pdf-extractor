@@ -83,14 +83,17 @@ def _facets(product: dict, keys) -> dict:
 
     They were columns; they are now keys in the `attributes` jsonb (#26 M13-2). A row
     fetched by an older reader may still carry them at the top level, so both are
-    accepted — but `attributes` wins, because that is what the field registry and every
-    current writer use. Missing reads as "" rather than None so the JSON handed to the
+    accepted — `attributes` wins, then the flat `metadata` key (where most facts live),
+    then the top level. Missing reads as "" rather than None so the JSON handed to the
     model keeps one shape.
     """
     attributes = product.get("attributes") or {}
+    metadata = product.get("metadata") or {}
     out = {}
     for key in keys:
         value = attributes.get(key)
+        if value in (None, ""):
+            value = metadata.get(key)
         if value in (None, ""):
             value = product.get(key)
         out[key] = "" if value in (None, "") else value
@@ -163,7 +166,7 @@ class ProductRelationshipService:
             # Custom (live LLM, per-prompt, never persisted).
             if wants_custom and custom_prompt:
                 source_response = self.supabase.table('products').select(
-                    'id, name, description, metadata'
+                    'id, name, description, metadata, attributes'
                 ).eq('id', product_id).eq('workspace_id', workspace_id).single().execute()
                 if source_response.data:
                     custom_related = await self._find_custom_relationships(
@@ -436,7 +439,7 @@ class ProductRelationshipService:
             # single product. The tenant scoping below was always correct; only the
             # column list was stale.
             response = self.supabase.table("products").select(
-                "id, name, description, attributes"
+                "id, name, description, attributes, metadata"
             ).eq("workspace_id", workspace_id).neq("id", exclude_id).limit(50).execute()
 
             if not response.data:
@@ -449,11 +452,11 @@ class ProductRelationshipService:
             source_summary = {
                 "name": source_product.get("name", ""),
                 "description": source_product.get("description", ""),
-                **_facets(source_product, ("material_type", "color", "finish", "collection")),
+                **_facets(source_product, ("material", "color", "finish", "collection")),
             }
             candidate_list = [
                 {"index": i, "id": c["id"], "name": c.get("name", ""),
-                 **_facets(c, ("material_type", "color", "finish"))}
+                 **_facets(c, ("material", "color", "finish"))}
                 for i, c in enumerate(candidates)
             ]
 

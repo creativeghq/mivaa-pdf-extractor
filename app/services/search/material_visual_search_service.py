@@ -796,7 +796,7 @@ class MaterialVisualSearchService:
                 search_results.append(MaterialSearchResult(
                     material_id=primary_product.get('product_id', item.get('image_id', '')) if primary_product else item.get('image_id', ''),
                     material_name=primary_product.get('name', 'Unknown Material') if primary_product else 'Image Result',
-                    material_type=primary_product.get('metadata', {}).get('type', 'unknown') if primary_product else 'image',
+                    material_type=((primary_product.get('metadata') or {}).get('material_category') or (primary_product.get('metadata') or {}).get('material') or 'unknown') if primary_product else 'image',
                     visual_similarity_score=visual_score,
                     semantic_relevance_score=product_relevance,
                     material_property_score=metadata.get('quality_score', 0.0),

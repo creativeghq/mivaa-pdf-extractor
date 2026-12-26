@@ -15,6 +15,7 @@ CATEGORY_FILTER_KEYS = frozenset({
 })
 
 _ATTRIBUTE_KEY = re.compile(r"^attributes\.([a-z0-9_]+)$")
+_METADATA_KEY = re.compile(r"^metadata\.([a-z0-9_]+)$")
 # PostgREST logic-tree delimiters and wildcards. Stripped, never escaped: a value is
 # a word to match, so losing a comma or a parenthesis cannot change what it means.
 _UNSAFE = re.compile(r'[,()"*\\:]')
@@ -63,12 +64,16 @@ def build_filter_predicates(
             for value in values:
                 members.append(f"category.ilike.{value}")
                 members.append(f"attributes->>material_category.ilike.{value}")
+                members.append(f"metadata->>material_category.ilike.{value}")
             ids = sorted({category_ids_by_key[v] for v in values if v in category_ids_by_key})
             if ids:
                 members.append(f"category_id.in.({','.join(ids)})")
         elif _ATTRIBUTE_KEY.match(key):
             field = _ATTRIBUTE_KEY.match(key).group(1)
             members = [f"attributes->>{field}.ilike.*{value}*" for value in values]
+        elif _METADATA_KEY.match(key):
+            field = _METADATA_KEY.match(key).group(1)
+            members = [f"metadata->>{field}.ilike.*{value}*" for value in values]
         elif key in PRODUCT_FILTER_COLUMNS:
             members = [f"{key}.ilike.*{value}*" for value in values]
         else:
