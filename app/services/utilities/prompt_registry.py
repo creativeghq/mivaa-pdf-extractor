@@ -359,6 +359,34 @@ REQUIRED_PROMPTS: Tuple[Tuple[str, str, Optional[str]], ...] = (
 )
 
 
+_HEALTH: Optional[Tuple[Dict[str, Any], float]] = None
+
+
+def _active_prompt_keys() -> set:
+    """(prompt_type, category, stage) of every usable platform prompt, in one read and unstamped."""
+    client = get_supabase_client().client
+    keys: set = set()
+    page = 1000
+    start = 0
+    while True:
+        rows = (
+            client.table("prompts")
+            .select("prompt_type, category, stage, prompt_text")
+            .eq("workspace_id", GLOBAL_WORKSPACE)
+            .eq("is_active", True)
+            .order("id")
+            .range(start, start + page - 1)
+            .execute()
+        ).data or []
+        keys.update(
+            (r.get("prompt_type"), r.get("category"), r.get("stage"))
+            for r in rows if (r.get("prompt_text") or "").strip()
+        )
+        if len(rows) < page:
+            return keys
+        start += page
+
+
 async def check_required_prompts() -> Dict[str, Any]:
     """Verify every REQUIRED_PROMPTS key resolves. Never raises — this is a health probe.
 
@@ -366,20 +394,24 @@ async def check_required_prompts() -> Dict[str, Any]:
     someone must fix in /admin/ai-configs; `unavailable` means the store could not be read at
     all, which is a different alarm and must not be reported as 26 missing prompts.
     """
+    global _HEALTH
+    if _HEALTH and (time.monotonic() - _HEALTH[1]) < CACHE_TTL_SECONDS:
+        return _HEALTH[0]
+
     missing: list = []
     unavailable: Optional[str] = None
-
-    for prompt_type, category, stage in REQUIRED_PROMPTS:
-        try:
-            await load_prompt(prompt_type, category, stage=stage)
-        except PromptNotConfigured:
-            missing.append(f"{prompt_type}/{stage or '-'}/{category}")
-        except PromptStoreUnavailable as exc:
-            unavailable = str(exc)
-            break
-        except Exception as exc:  # noqa: BLE001 — a probe must not take the service down
-            unavailable = f"unexpected error checking prompts: {exc}"
-            break
+    try:
+        keys = await asyncio.to_thread(_active_prompt_keys)
+        any_stage = {(prompt_type, category) for prompt_type, category, _ in keys}
+        for prompt_type, category, stage in REQUIRED_PROMPTS:
+            found = (
+                (prompt_type, category) in any_stage if stage is None
+                else (prompt_type, category, stage) in keys or (prompt_type, "default", stage) in keys
+            )
+            if not found:
+                missing.append(f"{prompt_type}/{stage or '-'}/{category}")
+    except Exception as exc:  # noqa: BLE001 — a probe must not take the service down
+        unavailable = f"Could not read the prompts table: {exc}"
 
     if unavailable:
         status = "unknown"
@@ -388,14 +420,19 @@ async def check_required_prompts() -> Dict[str, Any]:
     else:
         status = "healthy"
 
-    return {
+    result = {
         "status": status,
         "required": len(REQUIRED_PROMPTS),
         "missing": missing,
         "unavailable": unavailable,
     }
+    # Only a clean answer is kept: a problem is re-checked on the next probe.
+    _HEALTH = (result, time.monotonic()) if status == "healthy" else None
+    return result
 
 
 def clear_cache() -> None:
     """Drop the cache — for tests and for the admin save path."""
+    global _HEALTH
     _CACHE.clear()
+    _HEALTH = None
