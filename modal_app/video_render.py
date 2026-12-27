@@ -172,7 +172,7 @@ def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], 
         if loudness > -60:
             gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, TARGET_LUFS - loudness))
     track = out / "track.wav"
-    _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(mixed), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.82:level=disabled",
+    _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(mixed), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.7:level=disabled",
           "-ar", "48000", str(track)], "The sound could not be levelled")
     return track
 

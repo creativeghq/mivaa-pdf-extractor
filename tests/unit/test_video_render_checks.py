@@ -90,5 +90,6 @@ def test_the_music_reaches_the_target_level_and_dips_under_an_effect(renderer, t
     report = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-i", str(track), "-af", "ebur128=peak=true", "-f", "null", "-"],
                             capture_output=True, text=True).stderr
     assert float(re.findall(r"I:\s+(-?[\d.]+) LUFS", report)[-1]) == pytest.approx(renderer.TARGET_LUFS, abs=1.0)
-    assert float(re.findall(r"Peak:\s+(-?[\d.]+) dBFS", report)[-1]) < -1.0
+    # AAC adds up to 1.6 dB on top of this, and the file must stay under -1.
+    assert float(re.findall(r"Peak:\s+(-?[\d.]+) dBFS", report)[-1]) < -2.6
     assert _level(track, 4.1, 0.25) < _level(track, 2.0, 1.0) - 3
