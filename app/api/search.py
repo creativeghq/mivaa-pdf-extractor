@@ -520,6 +520,7 @@ class AspectSearchRequest(BaseModel):
     )
 
     workspace_id: Optional[str] = Field(None, description="Restrict results to this workspace")
+    include_shared_catalogue: bool = Field(False, description="Also search the products other accounts share with this workspace")
     document_id: Optional[str] = Field(None, description="Restrict results to this document")
     limit: int = Field(10, ge=1, le=50, description="Max results to return")
     min_similarity: float = Field(0.5, ge=0.0, le=1.0, description="Drop results below this cosine similarity")
@@ -552,6 +553,7 @@ class AspectSearchResultItem(BaseModel):
     document_id: Optional[str] = None
     product_id: Optional[str] = Field(None, description="Product this image is associated with, if any")
     product_name: Optional[str] = None
+    shared_from: Optional[str] = Field(None, description="Whose shared catalogue the product is from; empty for the account's own")
 
 
 class AspectSearchResponse(BaseModel):
@@ -618,15 +620,20 @@ async def _run_aspect_search(
             refund_operation(user, _billed, f"aspect_search_{aspect}")
         raise HTTPException(status_code=400, detail=error)
 
+    from app.services.search.image_results import enrich_image_rows, apply_enrichment
     vecs_svc = get_vecs_service()
-    raw_results = await vecs_svc.search_specialized_embeddings(
-        query_embedding=embedding,
-        embedding_type=aspect,
-        limit=request.limit,
-        workspace_id=workspace_id,
-        document_id=request.document_id,
-        include_metadata=True,
-    )
+
+    async def _hits(owner_id: Optional[str], fetch: int) -> List[Dict[str, Any]]:
+        return await vecs_svc.search_specialized_embeddings(
+            query_embedding=embedding,
+            embedding_type=aspect,
+            limit=fetch,
+            workspace_id=owner_id,
+            document_id=request.document_id,
+            include_metadata=True,
+        )
+
+    raw_results = await _hits(workspace_id, request.limit)
 
     # Apply min_similarity client-side — search_specialized_embeddings doesn't
     # accept a threshold (it converts distance → similarity inside, but doesn't
@@ -636,9 +643,26 @@ async def _run_aspect_search(
 
     # VECS answers with a UUID and a score. Resolve each hit to what it actually depicts,
     # or the caller gets a correctly-ranked list it cannot show anyone (#277).
-    from app.services.search.image_results import enrich_image_rows, apply_enrichment
     enrichment = await enrich_image_rows([r.get("image_id") for r in kept], workspace_id)
     apply_enrichment(kept, enrichment)
+
+    if request.include_shared_catalogue and workspace_id:
+        from app.auth.workspace_resolution import billing_user_id
+        from app.services.search.shared_catalogue import shared_sources
+        for source in await shared_sources(get_supabase_client().client, workspace_id, billing_user_id(user or {})):
+            visible = set(source["product_ids"])
+            rows = [
+                r for r in await _hits(source["workspace_id"], min(request.limit * 5, 100))
+                if (r.get("similarity_score") or 0.0) >= request.min_similarity
+            ]
+            apply_enrichment(rows, await enrich_image_rows([r.get("image_id") for r in rows], source["workspace_id"]))
+            # An image is shown only through a product this account may see.
+            kept += [
+                {**r, "shared_from": source["label"], "metadata": None, "document_id": None}
+                for r in rows if r.get("product_id") in visible
+            ]
+        kept.sort(key=lambda r: r.get("similarity_score") or 0.0, reverse=True)
+        kept = kept[:request.limit]
 
     filtered = [
         AspectSearchResultItem(
@@ -653,6 +677,7 @@ async def _run_aspect_search(
             document_id=r.get("document_id"),
             product_id=r.get("product_id"),
             product_name=r.get("product_name"),
+            shared_from=r.get("shared_from"),
         )
         for r in kept
     ]

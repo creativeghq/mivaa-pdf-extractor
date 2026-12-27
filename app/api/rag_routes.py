@@ -514,6 +514,7 @@ class SearchRequest(BaseModel):
     include_content: bool = Field(True, description="Include chunk content in results")
     workspace_id: str = Field(..., description="Workspace ID for scoped search and related products")
     include_related_products: bool = Field(True, description="Include related products in results")
+    include_shared_catalogue: bool = Field(False, description="Also search the products other accounts share with this workspace (multi_vector only)")
     related_products_limit: int = Field(3, ge=1, le=10, description="Max related products per result")
     use_search_prompts: bool = Field(True, description="Apply admin-configured search prompts")
     custom_formatting_prompt: Optional[str] = Field(None, description="Custom formatting prompt (overrides default)")
@@ -5204,14 +5205,32 @@ async def search_documents(
                     f"🎨 Aspect bias applied: {_aspect} "
                     f"(weight {sc['weights'][_aspect]:.3f} of a normalized 1.0)"
                 )
-            results = await rag_service.multi_vector_search(
-                query=query_to_use,
-                workspace_id=request.workspace_id,
-                top_k=request.top_k,
-                material_filters=material_filters,
-                search_config=sc or None,
-                image_base64=query_image_b64,
-            )
+            from app.services.search.shared_catalogue import search_with_shared, shared_sources
+            sources = await shared_sources(
+                supabase_client.client, request.workspace_id, billing_user_id(claims),
+            ) if request.include_shared_catalogue else []
+            image_vectors = None
+            if sources and query_image_b64 and (_aspect or not (query_to_use or '').strip()):
+                # One vision call for the request, not one per catalogue searched.
+                from app.services.search.aspect_query import image_query_vectors
+                from app.utils.image_payload import normalize_base64_image
+                image_vectors, _, vision_error = await image_query_vectors(normalize_base64_image(query_image_b64))
+                if vision_error:
+                    logger.warning(f"Image-derived query vectors failed: {vision_error}")
+
+            async def _search_one(owner_id: str, visible_ids: Optional[set]) -> Dict[str, Any]:
+                return await rag_service.multi_vector_search(
+                    query=query_to_use,
+                    workspace_id=owner_id,
+                    top_k=request.top_k,
+                    material_filters=material_filters,
+                    search_config=sc or None,
+                    image_base64=query_image_b64,
+                    visible_product_ids=visible_ids,
+                    image_vectors=image_vectors,
+                )
+
+            results = await search_with_shared(_search_one, request.workspace_id, sources, request.top_k)
 
         elif strategy == "material":
             # Material property search using JSONB filtering
@@ -5297,6 +5316,9 @@ async def search_documents(
                 if isinstance(_r, dict):
                     _r.pop('content', None)
 
+        if any(r.get('shared_from') for r in enhanced_results):
+            from app.services.search.shared_catalogue import keep_public_facts
+            enhanced_results = await keep_public_facts(supabase_client.client, enhanced_results)
         enhanced_results = redact_internal_fields(supabase_client, enhanced_results)
 
         stage_timings['enhancement_ms'] = int((_time.time() - _t_enhancement_start) * 1000)

@@ -587,6 +587,8 @@ class RAGService:
         similarity_threshold: float = 0.3,
         search_config: Optional[Dict[str, Any]] = None,
         image_base64: Optional[str] = None,
+        visible_product_ids: Optional[set] = None,
+        image_vectors: Optional[Dict[str, List[float]]] = None,
     ) -> Dict[str, Any]:
         """🎯 HYBRID MULTI-SOURCE SEARCH - Combines ALL available data sources.
 
@@ -666,7 +668,8 @@ class RAGService:
             allowed_product_ids, filters_applied, filters_ignored = await self._filtered_product_ids(
                 workspace_id, material_filters,
             )
-            candidate_limit = top_k * 3 if allowed_product_ids is None else max(top_k * 10, 100)
+            unfiltered = allowed_product_ids is None and visible_product_ids is None
+            candidate_limit = top_k * 3 if unfiltered else max(top_k * 10, 100)
 
             # ============================================================================
             # STEP 1: Generate query embeddings (visual + text + understanding)
@@ -690,9 +693,9 @@ class RAGService:
             # aspects AND understanding, each mirroring what ingestion embedded. Only worth
             # paying for when it will actually be used — an aspect search, or a query with no
             # words for the text channels to stand on.
-            image_query_vecs: Dict[str, List[float]] = {}
+            image_query_vecs: Dict[str, List[float]] = dict(image_vectors or {})
             requested_aspect = config.get('aspect')
-            if image_base64 and (not has_text_query or requested_aspect):
+            if image_base64 and image_vectors is None and (not has_text_query or requested_aspect):
                 try:
                     from app.services.search.aspect_query import image_query_vectors
                     image_query_vecs, _iq_texts, _iq_err = await image_query_vectors(image_base64)
@@ -1228,6 +1231,10 @@ class RAGService:
                 except Exception as e:
                     self.logger.warning(f"⚠️ Page→Product mapping failed: {e}")
 
+            if visible_product_ids is not None:
+                product_scores = {pid: sc for pid, sc in product_scores.items() if pid in visible_product_ids}
+                if allowed_product_ids is not None:
+                    allowed_product_ids &= visible_product_ids
             if allowed_product_ids is not None:
                 product_scores = {
                     pid: sc for pid, sc in product_scores.items() if pid in allowed_product_ids
