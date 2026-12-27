@@ -23,6 +23,9 @@ MUSIC_HOST = "https://app.materialshub.gr/static/video-music/"
 STORAGE_PREFIX = "https://bgbavxtjlbvgplozizxu.supabase.co/storage/v1/object/public/"
 CLIP_HOST = "clip.local"
 MAX_CLIP_BYTES = 100 * 1024 * 1024
+FROZEN_SECONDS = 2.5
+FLAT_SPREAD = 1.5
+SILENT_DB = -45.0
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -155,6 +158,46 @@ def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds:
     return target.read_bytes()
 
 
+def problems(frame_dir: Path, video: Path, width: int, height: int, fps: int, duration: float, audible: bool,
+             ffmpeg: str = "ffmpeg") -> list[str]:
+    """What a viewer would notice in the finished file; the caller refuses the video when any is found."""
+    import hashlib
+    import re
+    import statistics
+
+    found = []
+    frames = sorted(frame_dir.glob("[0-9]*.jpg"))
+    first = subprocess.run([ffmpeg, "-loglevel", "error", "-i", str(frames[0]), "-vf", "scale=64:64,format=gray", "-f", "rawvideo", "-"],
+                           capture_output=True, timeout=60)
+    if first.returncode != 0 or len(first.stdout) != 64 * 64:
+        raise RuntimeError("The first frame could not be read.")
+    if statistics.pstdev(first.stdout) < FLAT_SPREAD:
+        found.append("it opens on an empty picture")
+
+    longest = run = 1
+    last = None
+    for frame in frames:
+        digest = hashlib.sha256(frame.read_bytes()).digest()
+        run = run + 1 if digest == last else 1
+        longest, last = max(longest, run), digest
+    if longest / fps > FROZEN_SECONDS:
+        found.append(f"the picture stands still for {longest / fps:.1f} seconds")
+
+    report = subprocess.run([ffmpeg, "-hide_banner", "-nostats", "-i", str(video), "-map", "0:a", "-af", "volumedetect", "-f", "null", "-"],
+                            capture_output=True, text=True, timeout=60).stderr
+    peak = re.search(r"max_volume: (-?[\d.]+|-inf) dB", report)
+    length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", report)
+    if not length or f"{width}x{height}" not in report or not peak:
+        found.append("the file is incomplete")
+        return found
+    hours, minutes, seconds = length.groups()
+    if abs(int(hours) * 3600 + int(minutes) * 60 + float(seconds) - duration) > 0.2:
+        found.append("it has the wrong length")
+    if audible and float(peak.group(1)) < SILENT_DB:
+        found.append("its sound is silent")
+    return found
+
+
 @app.function(image=image, cpu=CPU, memory=8192, timeout=600, max_containers=MAX_CONTAINERS, scaledown_window=30)
 def render(job: dict) -> bytes:
     fps, duration = int(job["fps"]), float(job["duration"])
@@ -169,7 +212,11 @@ def render(job: dict) -> bytes:
                      for w in range(WORKERS)]
             drawn = [s.result() for s in shots]
         cues = drawn[0][:MAX_CUES] if job["sound"] else []
-        return encode(out, fps, duration, cues, _sound_files(cues, out), music)
+        video = encode(out, fps, duration, cues, _sound_files(cues, out), music)
+        found = problems(out, out / "out.mp4", job["width"], job["height"], fps, duration, bool(cues or music))
+        if found:
+            raise RuntimeError(f"The finished video did not pass our check: {', and '.join(found)}.")
+        return video
 
 
 @app.function(image=image, scaledown_window=60, max_containers=2, secrets=[modal.Secret.from_name("video-render-key")])
