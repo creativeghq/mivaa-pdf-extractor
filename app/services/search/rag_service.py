@@ -578,6 +578,14 @@ class RAGService:
                 "chunk_ids": []
             }
 
+    @staticmethod
+    async def _read_in_batches(ids: List[Any], build: Any, size: int = 100) -> List[Dict[str, Any]]:
+        """Every row of `build(ids)`, read 100 ids at a time, together and off the event loop."""
+        reads = await asyncio.gather(*(
+            asyncio.to_thread(build(ids[i:i + size]).execute) for i in range(0, len(ids), size)
+        ))
+        return [row for read in reads for row in read.data or []]
+
     async def multi_vector_search(
         self,
         query: str,
@@ -659,6 +667,9 @@ class RAGService:
             }
             embedding_weights = config.get('weights', default_weights)
 
+            def weighted(channel: str) -> bool:
+                return embedding_weights.get(channel, 0.0) > 0 or bool(config.get('search_unweighted'))
+
             # A channel that RAISED is recorded here, so "every channel failed" can be
             # told apart from "nothing matched" at the end.
             channel_errors: Dict[str, str] = {}
@@ -738,7 +749,8 @@ class RAGService:
 
             # Build embedding tasks to run in parallel
             async def _get_visual_embedding():
-                if not enable_visual:
+                # The text weighting gives `visual` nothing, and a sleeping SLIG costs the full timeout.
+                if not enable_visual or not weighted('visual'):
                     return None
                 if image_base64:
                     try:
@@ -855,190 +867,196 @@ class RAGService:
             elif page_result:
                 page_embedding, page_embedding_model = page_result
 
+            image_scores = {}  # Maps image_id -> {embedding_type: score}
+            chunk_scores = {}  # Maps chunk_id -> score
+            direct_product_scores = {}  # Maps product_id -> score
+            fulltext_product_scores = {}  # Maps product_id -> score
+            page_scores = {}  # Maps (document_id, page_number) -> score
+
             # ============================================================================
             # STEP 2A: Search VISUAL + UNDERSTANDING embeddings (6 VECS collections)
             # ============================================================================
-            image_scores = {}  # Maps image_id -> {embedding_type: score}
+            async def _image_channel() -> None:
+                if enable_visual:
+                    # Each image channel runs on ITS OWN query vector. The 768D SLIG vector
+                    # queries image_slig_embeddings; the aspect and understanding collections
+                    # are 1024D Voyage and take the image-derived or text vectors. One
+                    # channel's missing vector never switches another channel off.
+                    embedding_types: List[str] = []
+                    search_tasks = []
 
-            if enable_visual:
-                # Each image channel runs on ITS OWN query vector. The 768D SLIG vector
-                # queries image_slig_embeddings; the aspect and understanding collections
-                # are 1024D Voyage and take the image-derived or text vectors. One
-                # channel's missing vector never switches another channel off.
-                embedding_types: List[str] = []
-                search_tasks = []
-
-                if visual_embedding:
-                    embedding_types.append('visual')
-                    search_tasks.append(
-                        self.vecs_service.search_similar_images(
-                            query_embedding=visual_embedding,
-                            limit=candidate_limit,
-                            filters={"workspace_id": {"$eq": workspace_id}},
-                            include_metadata=True,
+                    if visual_embedding:
+                        embedding_types.append('visual')
+                        search_tasks.append(
+                            self.vecs_service.search_similar_images(
+                                query_embedding=visual_embedding,
+                                limit=candidate_limit,
+                                filters={"workspace_id": {"$eq": workspace_id}},
+                                include_metadata=True,
+                            )
                         )
-                    )
 
-                # Per-aspect vector when the image gave us one, else the understanding
-                # vector — never another aspect's, which would answer a different question.
-                aspect_queries = image_query_vecs
-                for emb_type in ('color', 'texture', 'style', 'material'):
-                    q = aspect_queries.get(emb_type) or understanding_embedding
-                    if not q:
-                        continue
-                    embedding_types.append(emb_type)
-                    search_tasks.append(
-                        self.vecs_service.search_specialized_embeddings(
-                            query_embedding=q,
-                            embedding_type=emb_type,
-                            limit=candidate_limit,
-                            workspace_id=workspace_id,
-                            include_metadata=True
+                    # Per-aspect vector when the image gave us one, else the understanding
+                    # vector — never another aspect's, which would answer a different question.
+                    aspect_queries = image_query_vecs
+                    for emb_type in ('color', 'texture', 'style', 'material'):
+                        if not weighted(emb_type):
+                            continue
+                        q = aspect_queries.get(emb_type) or understanding_embedding
+                        if not q:
+                            continue
+                        embedding_types.append(emb_type)
+                        search_tasks.append(
+                            self.vecs_service.search_specialized_embeddings(
+                                query_embedding=q,
+                                embedding_type=emb_type,
+                                limit=candidate_limit,
+                                workspace_id=workspace_id,
+                                include_metadata=True
+                            )
                         )
-                    )
 
-                if understanding_embedding:
-                    embedding_types.append('understanding')
-                    search_tasks.append(
-                        self.vecs_service.search_understanding_embeddings(
-                            query_embedding=understanding_embedding,
-                            limit=candidate_limit,
-                            workspace_id=workspace_id,
-                            include_metadata=True
+                    if understanding_embedding and weighted('understanding'):
+                        embedding_types.append('understanding')
+                        search_tasks.append(
+                            self.vecs_service.search_understanding_embeddings(
+                                query_embedding=understanding_embedding,
+                                limit=candidate_limit,
+                                workspace_id=workspace_id,
+                                include_metadata=True
+                            )
                         )
-                    )
 
-                if not search_tasks:
-                    self.logger.warning(
-                        "⚠️ Image channels skipped — no visual, aspect or understanding "
-                        f"query vector (has_image={bool(image_base64)})"
-                    )
+                    if not search_tasks:
+                        self.logger.warning(
+                            "⚠️ Image channels skipped — no visual, aspect or understanding "
+                            f"query vector (has_image={bool(image_base64)})"
+                        )
 
-                self.logger.info(f"🚀 Searching {len(embedding_types)} embeddings...")
-                search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
+                    self.logger.info(f"🚀 Searching {len(embedding_types)} embeddings...")
+                    search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
 
-                for emb_type, results in zip(embedding_types, search_results):
-                    if isinstance(results, Exception):
-                        channel_errors[emb_type] = str(results)[:300]
-                        self.logger.warning(f"⚠️ {emb_type} failed: {results}")
-                        continue
+                    for emb_type, results in zip(embedding_types, search_results):
+                        if isinstance(results, Exception):
+                            channel_errors[emb_type] = str(results)[:300]
+                            self.logger.warning(f"⚠️ {emb_type} failed: {results}")
+                            continue
 
-                    if results:
-                        for item in results:
-                            image_id = item.get('image_id')
-                            score = item.get('similarity_score', 0.0)
-                            if image_id not in image_scores:
-                                image_scores[image_id] = {}
-                            image_scores[image_id][emb_type] = score
+                        if results:
+                            for item in results:
+                                image_id = item.get('image_id')
+                                score = item.get('similarity_score', 0.0)
+                                if image_id not in image_scores:
+                                    image_scores[image_id] = {}
+                                image_scores[image_id][emb_type] = score
 
-                        self.logger.info(f"✅ {emb_type}: {len(results)} images")
+                            self.logger.info(f"✅ {emb_type}: {len(results)} images")
 
-                self.logger.info(f"📊 Visual search: {len(image_scores)} unique images")
+                    self.logger.info(f"📊 Visual search: {len(image_scores)} unique images")
 
             # ============================================================================
             # STEP 2B: Search TEXT CHUNKS (NEW!)
             # ============================================================================
-            chunk_scores = {}  # Maps chunk_id -> score
+            async def _chunk_channel() -> None:
+                if enable_chunk and text_embedding:
+                    try:
+                        # Search document_chunks using text_embedding
+                        # Note: We'll need to add a function to search chunks by embedding
+                        chunk_results = await self._search_chunks_by_embedding(
+                            query_embedding=text_embedding,
+                            workspace_id=workspace_id,
+                            limit=candidate_limit
+                        )
 
-            if enable_chunk and text_embedding:
-                try:
-                    # Search document_chunks using text_embedding
-                    # Note: We'll need to add a function to search chunks by embedding
-                    chunk_results = await self._search_chunks_by_embedding(
-                        query_embedding=text_embedding,
-                        workspace_id=workspace_id,
-                        limit=candidate_limit
-                    )
+                        for chunk in chunk_results:
+                            chunk_id = chunk.get('chunk_id')
+                            score = chunk.get('similarity_score', 0.0)
+                            chunk_scores[chunk_id] = score
 
-                    for chunk in chunk_results:
-                        chunk_id = chunk.get('chunk_id')
-                        score = chunk.get('similarity_score', 0.0)
-                        chunk_scores[chunk_id] = score
+                        self.logger.info(f"✅ Chunk search: {len(chunk_scores)} chunks")
 
-                    self.logger.info(f"✅ Chunk search: {len(chunk_scores)} chunks")
+                        # Cross-reference expansion: fetch target chunks referenced by top results
+                        if chunk_scores:
+                            try:
+                                top_chunk_ids = sorted(chunk_scores, key=chunk_scores.get, reverse=True)[:20]
+                                xref_response = await asyncio.to_thread(
+                                    self.supabase_client.client.table('document_chunks')
+                                    .select('id, metadata')
+                                    .in_('id', top_chunk_ids)
+                                    .execute
+                                )
+                                if xref_response.data:
+                                    xref_target_ids = []
+                                    for row in xref_response.data:
+                                        refs = (row.get('metadata') or {}).get('cross_references', [])
+                                        for ref in refs:
+                                            if ref.get('resolved'):
+                                                xref_target_ids.extend(ref.get('target_chunk_ids', []))
+                                    xref_target_ids = [tid for tid in set(xref_target_ids) if tid not in chunk_scores]
+                                    if xref_target_ids:
+                                        # Give cross-referenced chunks 60% of the referencing chunk's score
+                                        avg_ref_score = sum(chunk_scores[cid] for cid in top_chunk_ids if cid in chunk_scores) / max(len(top_chunk_ids), 1)
+                                        for tid in xref_target_ids:
+                                            chunk_scores[tid] = avg_ref_score * 0.6
+                                        self.logger.info(f"   📎 Cross-reference expansion: added {len(xref_target_ids)} referenced chunks")
+                            except Exception as xref_e:
+                                self.logger.warning(f"Cross-reference expansion failed: {xref_e}")
 
-                    # Cross-reference expansion: fetch target chunks referenced by top results
-                    if chunk_scores:
-                        try:
-                            top_chunk_ids = sorted(chunk_scores, key=chunk_scores.get, reverse=True)[:20]
-                            xref_response = self.supabase_client.client.table('document_chunks')\
-                                .select('id, metadata')\
-                                .in_('id', top_chunk_ids)\
-                                .execute()
-                            if xref_response.data:
-                                xref_target_ids = []
-                                for row in xref_response.data:
-                                    refs = (row.get('metadata') or {}).get('cross_references', [])
-                                    for ref in refs:
-                                        if ref.get('resolved'):
-                                            xref_target_ids.extend(ref.get('target_chunk_ids', []))
-                                xref_target_ids = [tid for tid in set(xref_target_ids) if tid not in chunk_scores]
-                                if xref_target_ids:
-                                    # Give cross-referenced chunks 60% of the referencing chunk's score
-                                    avg_ref_score = sum(chunk_scores[cid] for cid in top_chunk_ids if cid in chunk_scores) / max(len(top_chunk_ids), 1)
-                                    for tid in xref_target_ids:
-                                        chunk_scores[tid] = avg_ref_score * 0.6
-                                    self.logger.info(f"   📎 Cross-reference expansion: added {len(xref_target_ids)} referenced chunks")
-                        except Exception as xref_e:
-                            self.logger.warning(f"Cross-reference expansion failed: {xref_e}")
-
-                except Exception as e:
-                    channel_errors['chunk'] = str(e)[:300]
-                    self.logger.warning(f"⚠️ Chunk search failed: {e}")
+                    except Exception as e:
+                        channel_errors['chunk'] = str(e)[:300]
+                        self.logger.warning(f"⚠️ Chunk search failed: {e}")
 
             # ============================================================================
             # STEP 2C: Search PRODUCTS directly (NEW!)
             # ============================================================================
-            direct_product_scores = {}  # Maps product_id -> score
+            async def _product_channel() -> None:
+                if enable_product and text_embedding:
+                    try:
+                        # Search products using text_embedding_1024
+                        product_results = await self._search_products_by_embedding(
+                            query_embedding=text_embedding,
+                            workspace_id=workspace_id,
+                            limit=candidate_limit
+                        )
 
-            if enable_product and text_embedding:
-                try:
-                    # Search products using text_embedding_1024
-                    product_results = await self._search_products_by_embedding(
-                        query_embedding=text_embedding,
-                        workspace_id=workspace_id,
-                        limit=candidate_limit
-                    )
+                        for product in product_results:
+                            product_id = product.get('product_id')
+                            score = product.get('similarity_score', 0.0)
+                            direct_product_scores[product_id] = score
 
-                    for product in product_results:
-                        product_id = product.get('product_id')
-                        score = product.get('similarity_score', 0.0)
-                        direct_product_scores[product_id] = score
+                        self.logger.info(f"✅ Product search: {len(direct_product_scores)} products")
 
-                    self.logger.info(f"✅ Product search: {len(direct_product_scores)} products")
-
-                except Exception as e:
-                    channel_errors['product'] = str(e)[:300]
-                    self.logger.warning(f"⚠️ Product search failed: {e}")
+                    except Exception as e:
+                        channel_errors['product'] = str(e)[:300]
+                        self.logger.warning(f"⚠️ Product search failed: {e}")
 
             # ============================================================================
             # STEP 2D: Fulltext search on products (search_tsv)
             # Catches manufacturer, designer, material_category, colors, textures
             # that embedding search may miss.
             # ============================================================================
-            fulltext_product_scores = {}  # Maps product_id -> score
+            async def _fulltext_channel() -> None:
+                try:
+                    fulltext_results = await self._search_products_fulltext(
+                        query=query,
+                        workspace_id=workspace_id,
+                        limit=candidate_limit
+                    ) if has_text_query else []
 
-            try:
-                fulltext_results = await self._search_products_fulltext(
-                    query=query,
-                    workspace_id=workspace_id,
-                    limit=candidate_limit
-                ) if has_text_query else []
+                    for result in fulltext_results:
+                        product_id = result.get('product_id')
+                        if not product_id:
+                            continue
+                        # Normalize ts_rank_cd score to 0-1 range (scores are typically 0-0.5)
+                        score = min(1.0, result.get('similarity_score', 0.0) * 2.0)
+                        fulltext_product_scores[product_id] = score
 
-                for result in fulltext_results:
-                    product_id = result.get('product_id')
-                    if not product_id:
-                        continue
-                    # Normalize ts_rank_cd score to 0-1 range (scores are typically 0-0.5)
-                    score = min(1.0, result.get('similarity_score', 0.0) * 2.0)
-                    fulltext_product_scores[product_id] = score
+                    if fulltext_product_scores:
+                        self.logger.info(f"✅ Fulltext search: {len(fulltext_product_scores)} products")
 
-                if fulltext_product_scores:
-                    self.logger.info(f"✅ Fulltext search: {len(fulltext_product_scores)} products")
-
-            except Exception as e:
-                channel_errors['fulltext'] = str(e)[:300]
-                self.logger.warning(f"⚠️ Fulltext search failed: {e}")
+                except Exception as e:
+                    channel_errors['fulltext'] = str(e)[:300]
+                    self.logger.warning(f"⚠️ Fulltext search failed: {e}")
 
             # ============================================================================
             # STEP 2E: Search PAGE embeddings (#239)
@@ -1047,28 +1065,31 @@ class RAGService:
             # figure — no other channel can see it, because the structural OCR pass
             # treats image regions as crop sources and never reads them.
             # ============================================================================
-            page_scores = {}  # Maps (document_id, page_number) -> score
+            async def _page_channel() -> None:
+                if page_embedding:
+                    try:
+                        page_results = await self.vecs_service.search_page_embeddings(
+                            query_embedding=page_embedding,
+                            embedding_model=page_embedding_model,
+                            limit=top_k * 3,
+                            workspace_id=workspace_id,
+                            include_metadata=True,
+                        )
+                        for item in page_results:
+                            doc_id = item.get('document_id')
+                            page_no = item.get('page_number')
+                            if doc_id is None or page_no is None:
+                                continue
+                            page_scores[(str(doc_id), int(page_no))] = item.get('similarity_score', 0.0)
 
-            if page_embedding:
-                try:
-                    page_results = await self.vecs_service.search_page_embeddings(
-                        query_embedding=page_embedding,
-                        embedding_model=page_embedding_model,
-                        limit=top_k * 3,
-                        workspace_id=workspace_id,
-                        include_metadata=True,
-                    )
-                    for item in page_results:
-                        doc_id = item.get('document_id')
-                        page_no = item.get('page_number')
-                        if doc_id is None or page_no is None:
-                            continue
-                        page_scores[(str(doc_id), int(page_no))] = item.get('similarity_score', 0.0)
+                        self.logger.info(f"✅ Page search: {len(page_scores)} pages")
+                    except Exception as e:
+                        channel_errors['page'] = str(e)[:300]
+                        self.logger.warning(f"⚠️ Page search failed: {e}")
 
-                    self.logger.info(f"✅ Page search: {len(page_scores)} pages")
-                except Exception as e:
-                    channel_errors['page'] = str(e)[:300]
-                    self.logger.warning(f"⚠️ Page search failed: {e}")
+            await asyncio.gather(
+                _image_channel(), _chunk_channel(), _product_channel(), _fulltext_channel(), _page_channel(),
+            )
 
             # ============================================================================
             # STEP 3: Map all sources to products
@@ -1087,18 +1108,13 @@ class RAGService:
             # 3A: Map images to products via image_product_associations
             if image_scores:
                 image_ids = list(image_scores.keys())
-                batch_size = 100
-                all_image_rels = []
 
-                for i in range(0, len(image_ids), batch_size):
-                    batch_ids = image_ids[i:i + batch_size]
-                    rel_response = self.supabase_client.client.table('image_product_associations')\
-                        .select('product_id, image_id, overall_score')\
-                        .in_('image_id', batch_ids)\
-                        .eq('workspace_id', workspace_id)\
-                        .execute()
-                    if rel_response.data:
-                        all_image_rels.extend(rel_response.data)
+                all_image_rels = await self._read_in_batches(image_ids, lambda ids: (
+                    self.supabase_client.client.table('image_product_associations')
+                    .select('product_id, image_id, overall_score')
+                    .in_('image_id', ids)
+                    .eq('workspace_id', workspace_id)
+                ))
 
                 self.logger.info(f"📎 Image→Product: {len(all_image_rels)} relationships")
 
@@ -1119,19 +1135,14 @@ class RAGService:
             # 3B: Map chunks to products via chunk_product_relationships (NEW!)
             if chunk_scores:
                 chunk_ids = list(chunk_scores.keys())
-                batch_size = 100
-                all_chunk_rels = []
 
-                for i in range(0, len(chunk_ids), batch_size):
-                    batch_ids = chunk_ids[i:i + batch_size]
-                    # The table has no workspace_id; the hop is scoped through the product it points at.
-                    rel_response = self.supabase_client.client.table('chunk_product_relationships')\
-                        .select('product_id, chunk_id, relevance_score, products!inner(workspace_id)')\
-                        .in_('chunk_id', batch_ids)\
-                        .eq('products.workspace_id', workspace_id)\
-                        .execute()
-                    if rel_response.data:
-                        all_chunk_rels.extend(rel_response.data)
+                # The table has no workspace_id; the hop is scoped through the product it points at.
+                all_chunk_rels = await self._read_in_batches(chunk_ids, lambda ids: (
+                    self.supabase_client.client.table('chunk_product_relationships')
+                    .select('product_id, chunk_id, relevance_score, products!inner(workspace_id)')
+                    .in_('chunk_id', ids)
+                    .eq('products.workspace_id', workspace_id)
+                ))
 
                 self.logger.info(f"📎 Chunk→Product: {len(all_chunk_rels)} relationships")
 
@@ -1176,15 +1187,17 @@ class RAGService:
                     for (doc_id, page_no) in page_scores:
                         by_document.setdefault(doc_id, []).append(page_no)
 
-                    page_image_rows = []
-                    for doc_id, pages in by_document.items():
-                        img_resp = self.supabase_client.client.table('document_images')\
-                            .select('id, document_id, page_number')\
-                            .eq('document_id', doc_id)\
-                            .in_('page_number', sorted(set(pages)))\
-                            .execute()
-                        if img_resp.data:
-                            page_image_rows.extend(img_resp.data)
+                    page_image_reads = await asyncio.gather(*(
+                        asyncio.to_thread(
+                            self.supabase_client.client.table('document_images')
+                            .select('id, document_id, page_number')
+                            .eq('document_id', doc_id)
+                            .in_('page_number', sorted(set(pages)))
+                            .execute
+                        )
+                        for doc_id, pages in by_document.items()
+                    ))
+                    page_image_rows = [row for read in page_image_reads for row in read.data or []]
 
                     image_to_page = {
                         row['id']: (str(row['document_id']), int(row['page_number']))
@@ -1193,15 +1206,11 @@ class RAGService:
                     }
 
                     if image_to_page:
-                        page_image_ids = list(image_to_page.keys())
-                        page_rels = []
-                        for i in range(0, len(page_image_ids), 100):
-                            rel_resp = self.supabase_client.client.table('image_product_associations')\
-                                .select('product_id, image_id, overall_score')\
-                                .in_('image_id', page_image_ids[i:i + 100])\
-                                .execute()
-                            if rel_resp.data:
-                                page_rels.extend(rel_resp.data)
+                        page_rels = await self._read_in_batches(list(image_to_page), lambda ids: (
+                            self.supabase_client.client.table('image_product_associations')
+                            .select('product_id, image_id, overall_score')
+                            .in_('image_id', ids)
+                        ))
 
                         for rel in page_rels:
                             product_id = rel.get('product_id')
@@ -1251,19 +1260,12 @@ class RAGService:
             # ============================================================================
             results = []
             if product_scores:
-                product_ids = list(product_scores.keys())
-                batch_size = 100
-                all_products = []
-
-                for i in range(0, len(product_ids), batch_size):
-                    batch_ids = product_ids[i:i + batch_size]
-                    products_response = self.supabase_client.client.table('products')\
-                        .select('id, name, description, metadata, attributes, category, workspace_id, source_document_id')\
-                        .in_('id', batch_ids)\
-                        .eq('workspace_id', workspace_id)\
-                        .execute()
-                    if products_response.data:
-                        all_products.extend(products_response.data)
+                all_products = await self._read_in_batches(list(product_scores), lambda ids: (
+                    self.supabase_client.client.table('products')
+                    .select('id, name, description, metadata, attributes, category, workspace_id, source_document_id')
+                    .in_('id', ids)
+                    .eq('workspace_id', workspace_id)
+                ))
 
                 self.logger.info(f"📦 Fetched {len(all_products)} product details")
 
@@ -2661,14 +2663,14 @@ class RAGService:
             embedding_str = '[' + ','.join(str(x) for x in query_embedding) + ']'
 
             # Call SQL function
-            result = self.supabase_client.client.rpc(
+            result = await asyncio.to_thread(self.supabase_client.client.rpc(
                 'search_chunks_by_embedding',
                 {
                     'query_embedding': embedding_str,
                     'p_workspace_id': workspace_id,
                     'p_limit': limit
                 }
-            ).execute()
+            ).execute)
 
             if result.data and len(result.data) > 0:
                 self.logger.info(f"✅ Chunk search: {len(result.data)} results")
@@ -2707,14 +2709,14 @@ class RAGService:
             embedding_str = '[' + ','.join(str(x) for x in product_embedding) + ']'
 
             # Call SQL function
-            result = self.supabase_client.client.rpc(
+            result = await asyncio.to_thread(self.supabase_client.client.rpc(
                 'search_products_by_embedding',
                 {
                     'query_embedding': embedding_str,
                     'p_workspace_id': workspace_id,
                     'p_limit': limit
                 }
-            ).execute()
+            ).execute)
 
             if result.data and len(result.data) > 0:
                 self.logger.info(f"✅ Product search: {len(result.data)} results")
@@ -2742,14 +2744,14 @@ class RAGService:
         that embedding-based search may miss.
         """
         try:
-            result = self.supabase_client.client.rpc(
+            result = await asyncio.to_thread(self.supabase_client.client.rpc(
                 'search_products_fulltext',
                 {
                     'search_query': query,
                     'p_workspace_id': workspace_id,
                     'p_limit': limit
                 }
-            ).execute()
+            ).execute)
 
             if result.data and len(result.data) > 0:
                 self.logger.info(f"✅ Fulltext search: {len(result.data)} results")

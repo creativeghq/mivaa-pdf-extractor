@@ -286,3 +286,17 @@ def test_an_empty_aspect_is_recorded_absent_and_not_retried():
 ])
 def test_paid_backfill_calls_are_attributed(path, fn):
     assert 'workspace_id=row.get("workspace_id")' in _function(path, fn)
+
+
+def test_a_text_search_does_not_wait_for_channels_it_scores_at_zero():
+    """The 4 s wait for a sleeping SLIG was on every text search, for a channel weighted 0."""
+    body = _function(_RAG, "multi_vector_search")
+    assert "if not enable_visual or not weighted('visual'):" in body
+    assert "if not weighted(emb_type):" in body
+    assert "_image_channel(), _chunk_channel(), _product_channel(), _fulltext_channel(), _page_channel()" in body
+
+
+def test_search_reads_run_off_the_event_loop():
+    for name in ("multi_vector_search", "_search_chunks_by_embedding", "_search_products_by_embedding",
+                 "_search_products_fulltext"):
+        assert ".execute()" not in _function(_RAG, name), f"{name} blocks every other request while it reads"

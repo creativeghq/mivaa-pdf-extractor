@@ -84,7 +84,8 @@ async def capture_case(rag: Any, case: Case, workspace_id: str, extra_config: Op
     else:
         _, _, profile, _ = await UnifiedSearchService()._parse_query_with_ai(case.query, workspace_id=workspace_id)
         weights = text_query_source_weights()  # what /api/rag/search uses for words with no image
-    sc = {**({"weights": weights} if weights else {}), **(extra_config or {})} or None
+    # Every channel's score is kept so other fusions can be compared offline, zero-weighted ones included.
+    sc = {**({"weights": weights} if weights else {}), "search_unweighted": True, **(extra_config or {})}
     out = await rag.multi_vector_search(
         query=query, workspace_id=workspace_id, top_k=CAPTURE_POOL, material_filters=filters or None,
         similarity_threshold=0.0, search_config=sc, image_base64=image_b64,

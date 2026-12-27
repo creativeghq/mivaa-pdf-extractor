@@ -4967,20 +4967,19 @@ async def _enhance_search_results(
         supabase_client = get_supabase_client()
         product_rel_service = ProductRelationshipService(supabase_client=supabase_client.client)
 
-        enhanced = []
-
-        for result in results:
+        async def _enhance_one(result: Dict[str, Any]) -> Dict[str, Any]:
             # Get product ID from result
             product_id = result.get('id')
             if not product_id:
-                enhanced.append(result)
-                continue
+                return result
 
             # Fetch related images
             try:
-                images_response = supabase_client.client.table('image_product_associations').select(
-                    'id, image_id, reasoning, overall_score, document_images(id, image_url, caption)'
-                ).eq('product_id', product_id).order('overall_score', desc=True).limit(10).execute()
+                images_response = await asyncio.to_thread(
+                    supabase_client.client.table('image_product_associations').select(
+                        'id, image_id, reasoning, overall_score, document_images(id, image_url, caption)'
+                    ).eq('product_id', product_id).order('overall_score', desc=True).limit(10).execute
+                )
 
                 related_images = []
                 for img_rel in images_response.data or []:
@@ -5017,9 +5016,9 @@ async def _enhance_search_results(
             if 'metadata' not in result:
                 result['metadata'] = {}
 
-            enhanced.append(result)
+            return result
 
-        return enhanced
+        return list(await asyncio.gather(*(_enhance_one(r) for r in results)))
 
     except Exception as e:
         logger.error(f"Error enhancing search results: {e}", exc_info=True)
@@ -5095,7 +5094,9 @@ async def search_documents(
         weight_profile = "balanced"
         unified_service = None
         _t_qu_start = _time.time()
-        if enable_query_understanding:
+        async def _understand_query() -> None:
+            nonlocal parsed_filters, weight_profile, dynamic_weights, unified_service
+            nonlocal qu_was_cache_hit, qu_was_product_name, query_to_use
             try:
                 # asyncio is imported at module level (line 20). Do NOT re-import
                 # locally — same UnboundLocalError trap as the discovery pipeline
@@ -5128,7 +5129,17 @@ async def search_documents(
             except Exception as e:
                 logger.error(f"Query understanding failed: {e}, continuing with original query")
                 # Continue with original query if parsing fails
-        stage_timings['query_understanding_ms'] = int((_time.time() - _t_qu_start) * 1000)
+            stage_timings['query_understanding_ms'] = int((_time.time() - _t_qu_start) * 1000)
+
+        # Words with no picture rank on fixed text weights: the reading only feeds tracking, so it runs beside the search.
+        text_only = strategy == "multi_vector" and bool((query_to_use or '').strip()) and not (
+            getattr(request, 'image_base64', None) or getattr(request, 'image_url', None)
+        )
+        understanding_task = None
+        if enable_query_understanding:
+            understanding_task = asyncio.create_task(_understand_query())
+            if not text_only:
+                await understanding_task
 
         # 🔍 STEP 2: Route to appropriate search method based on strategy
         _t_search_start = _time.time()
@@ -5231,6 +5242,10 @@ async def search_documents(
                 )
 
             results = await search_with_shared(_search_one, request.workspace_id, sources, request.top_k)
+            if text_only and understanding_task:
+                ranked_with = weight_profile
+                await understanding_task
+                weight_profile = ranked_with
 
         elif strategy == "material":
             # Material property search using JSONB filtering

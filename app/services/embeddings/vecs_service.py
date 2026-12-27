@@ -7,6 +7,7 @@ import threading
 import time
 from typing import List, Dict, Any, Optional, Tuple
 import vecs
+from sqlalchemy import event
 from vecs.collection import Collection, IndexMethod
 
 # Canonical fusion weights. weight_profiles imports nothing from `app`, so this is
@@ -37,6 +38,18 @@ def _upsert_bounded(collection: Collection, records: List[Any], attempts: int = 
 def _is_page_space_model(model: Optional[str]) -> bool:
     """Does this model name identify the voyage-MULTIMODAL page space?"""
     return bool(model) and "multimodal" in str(model).lower()
+
+
+def _ef_search(limit: int) -> int:
+    """HNSW returns at most `ef_search` rows and vecs asks for 40, fewer than a wide search wants."""
+    return min(max(limit, 100), 1000)
+
+
+def _keep_scanning_past_other_workspaces(dbapi_connection: Any, _record: Any) -> None:
+    """The workspace filter runs after the index; without this a small workspace gets a short list."""
+    with dbapi_connection.cursor() as cur:
+        cur.execute("set hnsw.iterative_scan = strict_order")
+    dbapi_connection.commit()
 
 
 class VecsService:
@@ -179,6 +192,7 @@ class VecsService:
                 if self._client is None:
                     connection_string = self._get_connection_string()
                     self._client = vecs.create_client(connection_string)
+                    event.listen(self._client.engine, "connect", _keep_scanning_past_other_workspaces)
                     logger.info("✅ VECS client initialized")
         return self._client
     
@@ -569,6 +583,7 @@ class VecsService:
             results = await asyncio.to_thread(
                 collection.query,
                 data=query_embedding,
+                ef_search=_ef_search(limit),
                 limit=limit,
                 filters=filters,
                 include_value=True,
@@ -721,6 +736,7 @@ class VecsService:
             results = await asyncio.to_thread(
                 collection.query,
                 data=query_embedding,
+                ef_search=_ef_search(limit),
                 limit=limit,
                 filters=filters,
                 include_value=True,
@@ -834,6 +850,7 @@ class VecsService:
             results = await asyncio.to_thread(
                 collection.query,
                 data=query_embedding,
+                ef_search=_ef_search(limit),
                 limit=limit,
                 filters=filters,
                 include_value=True,  # Return distance for similarity scoring
@@ -1004,6 +1021,7 @@ class VecsService:
             results = await asyncio.to_thread(
                 collection.query,
                 data=query_embedding,
+                ef_search=_ef_search(limit),
                 limit=limit,
                 filters=filters,
                 include_value=True,
