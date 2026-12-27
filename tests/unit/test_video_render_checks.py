@@ -1,6 +1,7 @@
 """The renderer refuses a finished video with a fault a viewer would notice; the platform refunds a refused one."""
 
 import importlib.util
+import re
 import shutil
 import struct
 import subprocess
@@ -71,3 +72,23 @@ def test_each_fault_is_named(renderer, tmp_path, source, volume, expected):
     assert len(found) == len(expected)
     for fault, words in zip(found, expected, strict=True):
         assert words in fault
+
+
+def _level(path: Path, start: float, length: float) -> float:
+    report = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-ss", str(start), "-t", str(length), "-i", str(path), "-af",
+                             "lowpass=f=300,lowpass=f=300,volumedetect", "-f", "null", "-"], capture_output=True, text=True).stderr
+    return float(re.search(r"mean_volume: (-?[\d.]+) dB", report).group(1))
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("source_gain", [0.05, 0.9])
+def test_the_music_reaches_the_target_level_and_dips_under_an_effect(renderer, tmp_path, source_gain):
+    bed, tap = tmp_path / "bed.wav", tmp_path / "tap.wav"
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=150:r=48000:d=8", "-af", f"volume={source_gain * 8}", str(bed)], check=True)
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=4000:r=48000:d=0.4", "-af", "volume=3", str(tap)], check=True)
+    track = renderer._mix(tmp_path, 8.0, [{"at": 4.0, "sound": "tap", "gain": 1}], {"tap": tap}, (bed, 0.45), FFMPEG)
+    report = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-i", str(track), "-af", "ebur128=peak=true", "-f", "null", "-"],
+                            capture_output=True, text=True).stderr
+    assert float(re.findall(r"I:\s+(-?[\d.]+) LUFS", report)[-1]) == pytest.approx(renderer.TARGET_LUFS, abs=1.0)
+    assert float(re.findall(r"Peak:\s+(-?[\d.]+) dBFS", report)[-1]) < -1.0
+    assert _level(track, 4.1, 0.25) < _level(track, 2.0, 1.0) - 3

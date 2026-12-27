@@ -26,6 +26,9 @@ MAX_CLIP_BYTES = 100 * 1024 * 1024
 FROZEN_SECONDS = 2.5
 FLAT_SPREAD = 1.5
 SILENT_DB = -45.0
+# The level the social networks play at; louder is turned down by them, quieter sounds weak.
+TARGET_LUFS = -14.0
+MAX_GAIN_DB = 12.0
 
 image = (
     modal.Image.debian_slim(python_version="3.11")
@@ -128,33 +131,62 @@ def _music_file(name: str, out: Path) -> Path:
     return path
 
 
-def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds: dict[str, Path],
-           music: tuple[Path, float] | None = None, ffmpeg: str = "ffmpeg") -> bytes:
-    """Always writes an audio track: some networks reject a video that has none."""
-    args = [ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(frame_dir / "%05d.jpg"),
-            "-f", "lavfi", "-t", f"{duration}", "-i", "anullsrc=r=48000:cl=stereo"]
-    filters, labels = [], ["[1:a]"]
+def _run(args: list[str], failure: str) -> str:
+    done = subprocess.run(args, capture_output=True, text=True, timeout=300)
+    if done.returncode != 0:
+        raise RuntimeError(f"{failure}: {done.stderr[-400:]}")
+    return done.stderr
+
+
+def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], music: tuple[Path, float] | None, ffmpeg: str) -> Path:
+    """One stereo track: the music dips under each effect, then the whole track is brought to TARGET_LUFS."""
+    import re
+
+    args = [ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-t", f"{duration}", "-i", "anullsrc=r=48000:cl=stereo"]
+    filters, labels = [], ["[0:a]"]
     for n, cue in enumerate(cues):
         args += ["-i", str(sounds[cue["sound"]])]
         gain = min(1.5, max(0.0, float(cue["gain"])))
-        filters.append(f"[{n + 2}:a]aresample=48000,volume={gain},adelay={int(float(cue['at']) * 1000)}:all=1,"
+        filters.append(f"[{n + 1}:a]aresample=48000,volume={gain},adelay={int(float(cue['at']) * 1000)}:all=1,"
                        f"aformat=channel_layouts=stereo[s{n}]")
         labels.append(f"[s{n}]")
+    effects = f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0"
     if music:
         args += ["-stream_loop", "-1", "-i", str(music[0])]
         fade = min(1.5, duration / 4)
-        filters.append(f"[{len(cues) + 2}:a]aresample=48000,atrim=0:{duration},volume={music[1]},"
-                       f"afade=t=out:st={duration - fade}:d={fade},aformat=channel_layouts=stereo[m]")
-        labels.append("[m]")
-    filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0,alimiter=limit=0.9[a]")
+        filters += [f"{effects},asplit[fx][key]",
+                    f"[{len(cues) + 1}:a]aresample=48000,atrim=0:{duration},volume={music[1]},"
+                    f"afade=t=out:st={duration - fade}:d={fade},aformat=channel_layouts=stereo[m]",
+                    "[m][key]sidechaincompress=threshold=0.02:ratio=5:attack=8:release=280[bed]",
+                    "[fx][bed]amix=inputs=2:duration=first:normalize=0[a]"]
+    else:
+        filters.append(f"{effects}[a]")
+    mixed = out / "mix.wav"
+    _run([*args, "-filter_complex", ";".join(filters), "-map", "[a]", "-c:a", "pcm_f32le", str(mixed)], "The sound could not be mixed")
+
+    gain = 0.0
+    if music:
+        # Only a bed has a loudness worth matching; a few taps on silence would be pushed far too loud.
+        report = _run([ffmpeg, "-hide_banner", "-nostats", "-i", str(mixed), "-af", "ebur128", "-f", "null", "-"], "The sound could not be measured")
+        loudness = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", report)[-1])
+        if loudness > -60:
+            gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, TARGET_LUFS - loudness))
+    track = out / "track.wav"
+    _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(mixed), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.82:level=disabled",
+          "-ar", "48000", str(track)], "The sound could not be levelled")
+    return track
+
+
+def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds: dict[str, Path],
+           music: tuple[Path, float] | None = None, ffmpeg: str = "ffmpeg") -> bytes:
+    """Always writes an audio track: some networks reject a video that has none."""
+    track = _mix(frame_dir, duration, cues, sounds, music, ffmpeg)
     target = frame_dir / "out.mp4"
-    args += ["-filter_complex", ";".join(filters), "-map", "0:v", "-map", "[a]",
-             "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
-             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-             "-c:a", "aac", "-b:a", "160k", "-t", f"{duration}", "-movflags", "+faststart", str(target)]
-    done = subprocess.run(args, capture_output=True, text=True, timeout=300)
-    if done.returncode != 0:
-        raise RuntimeError(f"The video could not be encoded: {done.stderr[-400:]}")
+    _run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(frame_dir / "%05d.jpg"), "-i", str(track),
+          "-map", "0:v", "-map", "1:a",
+          "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+          "-c:a", "aac", "-b:a", "160k", "-t", f"{duration}", "-movflags", "+faststart", str(target)], "The video could not be encoded")
     return target.read_bytes()
 
 
