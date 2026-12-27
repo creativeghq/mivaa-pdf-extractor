@@ -191,8 +191,10 @@ class VecsService:
             with self._client_lock:
                 if self._client is None:
                     connection_string = self._get_connection_string()
-                    self._client = vecs.create_client(connection_string)
-                    event.listen(self._client.engine, "connect", _keep_scanning_past_other_workspaces)
+                    client = vecs.create_client(connection_string)
+                    event.listen(client.engine, "connect", _keep_scanning_past_other_workspaces)
+                    client.engine.dispose()  # vecs opened a connection while starting, before the listener
+                    self._client = client
                     logger.info("✅ VECS client initialized")
         return self._client
     

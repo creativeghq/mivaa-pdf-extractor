@@ -21,6 +21,9 @@ def _load():
     weights.text_query_image_weights = lambda *a, **k: {}
     for name in ("app", "app.services", "app.services.search"):
         sys.modules.setdefault(name, types.ModuleType(name))
+    sqlalchemy = types.ModuleType("sqlalchemy")
+    sqlalchemy.event = types.SimpleNamespace(listen=lambda *a, **k: None)
+    sys.modules.setdefault("sqlalchemy", sqlalchemy)
     sys.modules["vecs"] = vecs
     sys.modules["vecs.collection"] = collection
     sys.modules["app.services.search.weight_profiles"] = weights

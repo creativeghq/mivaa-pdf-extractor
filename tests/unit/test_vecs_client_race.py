@@ -16,6 +16,8 @@ def _load(created):
             pass
 
     class _Client:
+        engine = types.SimpleNamespace(dispose=lambda: None)
+
         def get_or_create_collection(self, name, dimension):
             time.sleep(0.05)
             created["collections"] += 1
@@ -37,6 +39,9 @@ def _load(created):
     weights.text_query_image_weights = lambda *a, **k: {}
     for name in ("app", "app.services", "app.services.search"):
         sys.modules.setdefault(name, types.ModuleType(name))
+    sqlalchemy = types.ModuleType("sqlalchemy")
+    sqlalchemy.event = types.SimpleNamespace(listen=lambda *a, **k: None)
+    sys.modules["sqlalchemy"] = sqlalchemy
     sys.modules["vecs"] = vecs
     sys.modules["vecs.collection"] = collection
     sys.modules["app.services.search.weight_profiles"] = weights
