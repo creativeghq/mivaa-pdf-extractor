@@ -39,25 +39,41 @@ image = (
 app = modal.App("video-render")
 
 
-def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: float, out: Path) -> dict[str, dict]:
-    """Chromium here has no MP4 decoder, so each clip becomes numbered JPEGs at the output rate."""
+def _download(url: str, target: Path, what: str) -> None:
+    """Streams one of our own public files to disk, refusing anything stored elsewhere or too large."""
     import httpx
 
+    if not url.startswith(STORAGE_PREFIX):
+        raise ValueError(f"{what} must be stored on the platform.")
+    size = 0
+    with httpx.stream("GET", url, timeout=60) as res, target.open("wb") as f:
+        if res.status_code != 200:
+            raise RuntimeError(f"{what} did not load ({res.status_code}).")
+        for chunk in res.iter_bytes():
+            size += len(chunk)
+            if size > MAX_CLIP_BYTES:
+                raise RuntimeError(f"{what} is larger than 100 MB.")
+            f.write(chunk)
+
+
+def still(video: Path, at: float, out: Path, ffmpeg: str = "ffmpeg") -> bytes:
+    """The picture at one moment of a video; past the end it is the last one."""
+    for args in (["-ss", f"{at}"], ["-sseof", "-0.2"]):
+        done = subprocess.run([ffmpeg, "-y", "-loglevel", "error", *args, "-i", str(video), "-frames:v", "1", "-q:v", "2", str(out)],
+                              capture_output=True, text=True, timeout=60)
+        if done.returncode == 0 and out.exists() and out.stat().st_size:
+            return out.read_bytes()
+    raise RuntimeError(f"The picture could not be taken: {done.stderr[-200:]}")
+
+
+def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: float, out: Path) -> dict[str, dict]:
+    """Chromium here has no MP4 decoder, so each clip becomes numbered JPEGs at the output rate."""
     clips = {}
     for n, url in enumerate(urls):
-        if not url.startswith(STORAGE_PREFIX):
-            raise ValueError("A clip must be stored on the platform.")
         folder = out / f"clip{n}"
         folder.mkdir()
-        source, size = folder / "source", 0
-        with httpx.stream("GET", url, timeout=60) as res, source.open("wb") as f:
-            if res.status_code != 200:
-                raise RuntimeError(f"A clip did not load ({res.status_code}).")
-            for chunk in res.iter_bytes():
-                size += len(chunk)
-                if size > MAX_CLIP_BYTES:
-                    raise RuntimeError("A clip is larger than 100 MB.")
-                f.write(chunk)
+        source = folder / "source"
+        _download(url, source, "A clip")
         done = subprocess.run(
             ["ffmpeg", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-t", f"{duration}",
              "-vf", f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase", "-q:v", "2", str(folder / "%d.jpg")],
@@ -272,6 +288,10 @@ def web():
         music_gain: float = Field(default=0.45, ge=0, le=1)
         clips: list[str] = Field(default_factory=list, max_length=5)
 
+    class Cover(BaseModel):
+        url: str = Field(max_length=2000)
+        at: float = Field(ge=0, le=60)
+
     def key(authorization: str = Header(default="")):
         # Only the hash is stored here; the key itself lives in the platform's secret store.
         expected = os.environ.get("VIDEO_RENDER_KEY_SHA256", "")
@@ -290,6 +310,16 @@ def web():
     async def start(job: Job):
         call = await render.spawn.aio(job.model_dump())
         return {"id": call.object_id}
+
+    @api.post("/cover", dependencies=[Depends(key)])
+    def cover(job: Cover):
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                _download(job.url, Path(tmp) / "video", "The video")
+                data = still(Path(tmp) / "video", job.at, Path(tmp) / "cover.jpg")
+            except (ValueError, RuntimeError) as e:
+                raise HTTPException(422, str(e)[:400]) from e
+        return Response(data, media_type="image/jpeg")
 
     @api.get("/render/{call_id}", dependencies=[Depends(key)])
     async def collect(call_id: str):
