@@ -3,20 +3,27 @@
 import ast
 from pathlib import Path
 
-from app.config import Settings
-from app.utils.ssrf_guard import MAX_PDF_BYTES
+ROOT = Path(__file__).resolve().parents[2] / "app"
 
-PROCESSOR = Path(__file__).resolve().parents[2] / "app/services/pdf/pdf_processor.py"
+
+def _assigned(relative: str, target: str) -> list:
+    """Every value assigned to `target` in the file."""
+    out = []
+    for node in ast.walk(ast.parse((ROOT / relative).read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target:
+            out.append(node.value)
+        elif isinstance(node, ast.AnnAssign) and ast.unparse(node.target) == target:
+            out.append(node.value)
+    return out
 
 
 def test_the_shared_limit_is_what_upload_accepts():
-    assert Settings.model_fields["max_file_size"].default == MAX_PDF_BYTES
+    (shared,) = _assigned("utils/ssrf_guard.py", "MAX_PDF_BYTES")
+    (field,) = _assigned("config.py", "max_file_size")
+    default = next(k.value for k in field.keywords if k.arg == "default")
+    assert ast.unparse(default) == ast.unparse(shared)
 
 
 def test_the_processor_uses_the_shared_limit():
-    values = [
-        ast.unparse(node.value)
-        for node in ast.walk(ast.parse(PROCESSOR.read_text(encoding="utf-8")))
-        if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "self.max_file_size"
-    ]
+    values = [ast.unparse(v) for v in _assigned("services/pdf/pdf_processor.py", "self.max_file_size")]
     assert values == ["MAX_PDF_BYTES"]
