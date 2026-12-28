@@ -184,6 +184,7 @@ from app.services.pdf.pdf_worker import execute_pdf_extraction_job
 from app.services.pdf.embedded_image_format import to_readable_image
 from app.killable import KillableCrashed, KillableTimeout, run_killable
 from app.utils.cross_loop_lock import CrossLoopLock
+from app.utils.ssrf_guard import MAX_PDF_BYTES
 
 # PageConverter removed - using simple PDF page numbers instead
 
@@ -243,7 +244,7 @@ class PDFProcessor:
         
         # Default processing options
         self.default_timeout = self.config.get('timeout_seconds', 7200)  # 2 hours for large PDFs with OCR
-        self.max_file_size = self.config.get('max_file_size_mb', 50) * 1024 * 1024  # Convert to bytes
+        self.max_file_size = MAX_PDF_BYTES
         self.temp_dir_base = self.config.get('temp_dir', tempfile.gettempdir())
 
         # ⚡ OPTIMIZED: Initialize THREAD pool executor for async processing
@@ -441,7 +442,7 @@ class PDFProcessor:
         # the URL AND of every redirect hop, and caps the body while streaming. The cap is
         # the same one upload accepts (Settings.max_file_size), so a document we took by
         # upload cannot be refused on the re-download path.
-        from app.utils.ssrf_guard import MAX_PDF_BYTES, SSRFError, safe_fetch_bytes
+        from app.utils.ssrf_guard import SSRFError, safe_fetch_bytes
 
         try:
             timeout = processing_options.get('download_timeout', 30) if processing_options else 30
