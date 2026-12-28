@@ -80,6 +80,15 @@ def facts(source: Path, ffmpeg: str = "ffmpeg") -> dict:
             "hdr": next((curve for curve in ("arib-std-b67", "smpte2084") if curve in report), None)}
 
 
+def sound_of(source: Path, out: Path, ffmpeg: str = "ffmpeg") -> bytes:
+    """A clip's own sound as MP3, which the speech reader and the browser both take."""
+    if not facts(source, ffmpeg)["sound"]:
+        raise RuntimeError("The clip has no sound.")
+    _run([ffmpeg, "-y", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-vn", "-t", str(MAX_SECONDS),
+          "-ar", "48000", "-b:a", "160k", str(out)], "The sound could not be read")
+    return out.read_bytes()
+
+
 # An HDR picture shown as it is looks grey and washed out on every network.
 HDR_TO_SDR = ("zscale=pin=bt2020:min=bt2020nc:tin={}:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
               "zscale=t=bt709:m=bt709:r=pc,format=yuvj420p,")
@@ -318,7 +327,7 @@ def web():
         sound: bool
         music: str | None = Field(default=None, pattern=r"^[a-z0-9-]{2,60}$")
         music_gain: float = Field(default=0.45, ge=0, le=1)
-        # A voice-over, or the filmed clip whose own sound is kept.
+        # A voice-over, or the sound of the filmed clip.
         speech: str | None = Field(default=None, max_length=2000)
         speech_at: float = Field(default=0, ge=0, le=MAX_SECONDS)
         clips: list[str] = Field(default_factory=list, max_length=5)
@@ -367,6 +376,16 @@ def web():
                 return facts(Path(tmp) / "clip")
             except (ValueError, RuntimeError) as e:
                 raise HTTPException(422, str(e)[:400]) from e
+
+    @api.post("/sound", dependencies=[Depends(key)])
+    def sound(job: Clip):
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                _download(job.url, Path(tmp) / "clip", "The clip")
+                data = sound_of(Path(tmp) / "clip", Path(tmp) / "sound.mp3")
+            except (ValueError, RuntimeError) as e:
+                raise HTTPException(422, str(e)[:400]) from e
+        return Response(data, media_type="audio/mpeg")
 
     @api.get("/render/{call_id}", dependencies=[Depends(key)])
     async def collect(call_id: str):
