@@ -87,7 +87,7 @@ def _shoot(html: str, width: int, height: int, fps: int, frames: list[int], out:
             r.abort()
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=["--force-color-profile=srgb", "--hide-scrollbars"])
+        browser = p.chromium.launch(args=["--force-color-profile=srgb", "--hide-scrollbars", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
         try:
             page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=1)
             page.route("**/*", route)
