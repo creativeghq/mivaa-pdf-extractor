@@ -66,6 +66,25 @@ def still(video: Path, at: float, out: Path, ffmpeg: str = "ffmpeg") -> bytes:
     raise RuntimeError(f"The picture could not be taken: {done.stderr[-200:]}")
 
 
+def facts(source: Path, ffmpeg: str = "ffmpeg") -> dict:
+    """How long a clip is, whether it has sound, and whether a phone filmed it in HDR."""
+    import re
+
+    # Without an output ffmpeg always exits with an error, after printing what the file holds.
+    report = subprocess.run([ffmpeg, "-hide_banner", "-protocol_whitelist", "file", "-i", str(source)], capture_output=True, text=True, timeout=60).stderr
+    length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", report)
+    if not length or "Video:" not in report:
+        raise RuntimeError("The clip could not be read.")
+    hours, minutes, seconds = length.groups()
+    return {"seconds": int(hours) * 3600 + int(minutes) * 60 + float(seconds), "sound": "Audio:" in report,
+            "hdr": next((curve for curve in ("arib-std-b67", "smpte2084") if curve in report), None)}
+
+
+# An HDR picture shown as it is looks grey and washed out on every network.
+HDR_TO_SDR = ("zscale=pin=bt2020:min=bt2020nc:tin={}:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+              "zscale=t=bt709:m=bt709:r=pc,format=yuvj420p,")
+
+
 def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: float, out: Path) -> dict[str, dict]:
     """Chromium here has no MP4 decoder, so each clip becomes numbered JPEGs at the output rate."""
     clips = {}
@@ -74,9 +93,11 @@ def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: f
         folder.mkdir()
         source = folder / "source"
         _download(url, source, "A clip")
+        hdr = facts(source)["hdr"]
+        tone = HDR_TO_SDR.format(hdr) if hdr else ""
         done = subprocess.run(
             ["ffmpeg", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-t", f"{duration}",
-             "-vf", f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase", "-q:v", "2", str(folder / "%d.jpg")],
+             "-vf", f"fps={fps},{tone}scale={width}:{height}:force_original_aspect_ratio=increase", "-q:v", "2", str(folder / "%d.jpg")],
             capture_output=True, text=True, timeout=180)
         count = len(list(folder.glob("*.jpg")))
         if done.returncode != 0 or not count:
@@ -154,8 +175,9 @@ def _run(args: list[str], failure: str) -> str:
     return done.stderr
 
 
-def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], music: tuple[Path, float] | None, ffmpeg: str) -> Path:
-    """One stereo track: the music dips under each effect, then the whole track is brought to TARGET_LUFS."""
+def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], music: tuple[Path, float] | None, ffmpeg: str,
+         speech: tuple[Path, float] | None = None) -> Path:
+    """One stereo track: the music dips under each effect and under speech, then the whole track is brought to TARGET_LUFS."""
     import re
 
     args = [ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-t", f"{duration}", "-i", "anullsrc=r=48000:cl=stereo"]
@@ -166,12 +188,17 @@ def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], 
         filters.append(f"[{n + 1}:a]aresample=48000,volume={gain},adelay={int(float(cue['at']) * 1000)}:all=1,"
                        f"aformat=channel_layouts=stereo[s{n}]")
         labels.append(f"[s{n}]")
+    if speech:
+        args += ["-i", str(speech[0])]
+        filters.append(f"[{len(cues) + 1}:a]aresample=48000,loudnorm=I=-16:TP=-2:LRA=11,aresample=48000,"
+                       f"adelay={int(speech[1] * 1000)}:all=1,aformat=channel_layouts=stereo[voice]")
+        labels.append("[voice]")
     effects = f"{''.join(labels)}amix=inputs={len(labels)}:duration=first:normalize=0"
     if music:
         args += ["-stream_loop", "-1", "-i", str(music[0])]
         fade = min(1.5, duration / 4)
         filters += [f"{effects},asplit[fx][key]",
-                    f"[{len(cues) + 1}:a]aresample=48000,atrim=0:{duration},volume={music[1]},"
+                    f"[{len(cues) + (2 if speech else 1)}:a]aresample=48000,atrim=0:{duration},volume={music[1]},"
                     f"afade=t=out:st={duration - fade}:d={fade},aformat=channel_layouts=stereo[m]",
                     "[m][key]sidechaincompress=threshold=0.02:ratio=5:attack=8:release=280[bed]",
                     "[fx][bed]amix=inputs=2:duration=first:normalize=0[a]"]
@@ -181,8 +208,8 @@ def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], 
     _run([*args, "-filter_complex", ";".join(filters), "-map", "[a]", "-c:a", "pcm_f32le", str(mixed)], "The sound could not be mixed")
 
     gain = 0.0
-    if music:
-        # Only a bed has a loudness worth matching; a few taps on silence would be pushed far too loud.
+    if music or speech:
+        # Only a bed or a voice has a loudness worth matching; a few taps on silence would be pushed far too loud.
         report = _run([ffmpeg, "-hide_banner", "-nostats", "-i", str(mixed), "-af", "ebur128", "-f", "null", "-"], "The sound could not be measured")
         loudness = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", report)[-1])
         if loudness > -60:
@@ -194,9 +221,9 @@ def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], 
 
 
 def encode(frame_dir: Path, fps: int, duration: float, cues: list[dict], sounds: dict[str, Path],
-           music: tuple[Path, float] | None = None, ffmpeg: str = "ffmpeg") -> bytes:
+           music: tuple[Path, float] | None = None, ffmpeg: str = "ffmpeg", speech: tuple[Path, float] | None = None) -> bytes:
     """Always writes an audio track: some networks reject a video that has none."""
-    track = _mix(frame_dir, duration, cues, sounds, music, ffmpeg)
+    track = _mix(frame_dir, duration, cues, sounds, music, ffmpeg, speech)
     target = frame_dir / "out.mp4"
     _run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(frame_dir / "%05d.jpg"), "-i", str(track),
           "-map", "0:v", "-map", "1:a",
@@ -255,13 +282,18 @@ def render(job: dict) -> bytes:
         clips = _clip_frames(job["clips"], job["width"], job["height"], fps, duration, out)
         html = job["html"].replace("<head>", f"<head><script>window.__clips={json.dumps(clips)}</script>", 1)
         music = (_music_file(job["music"], out), job["music_gain"]) if job["music"] else None
+        speech = None
+        if job["speech"]:
+            spoken = out / "speech"
+            _download(job["speech"], spoken, "The voice")
+            speech = (spoken, job["speech_at"])
         with ThreadPoolExecutor(WORKERS) as pool:
             shots = [pool.submit(_shoot, html, job["width"], job["height"], fps, list(range(w, count, WORKERS)), out)
                      for w in range(WORKERS)]
             drawn = [s.result() for s in shots]
         cues = drawn[0][:MAX_CUES] if job["sound"] else []
-        video = encode(out, fps, duration, cues, _sound_files(cues, out), music)
-        found = problems(out, out / "out.mp4", job["width"], job["height"], fps, duration, bool(cues or music))
+        video = encode(out, fps, duration, cues, _sound_files(cues, out), music, speech=speech)
+        found = problems(out, out / "out.mp4", job["width"], job["height"], fps, duration, bool(cues or music or speech))
         if found:
             raise RuntimeError(f"The finished video did not pass our check: {', and '.join(found)}.")
         return video
@@ -286,11 +318,17 @@ def web():
         sound: bool
         music: str | None = Field(default=None, pattern=r"^[a-z0-9-]{2,60}$")
         music_gain: float = Field(default=0.45, ge=0, le=1)
+        # A voice-over, or the filmed clip whose own sound is kept.
+        speech: str | None = Field(default=None, max_length=2000)
+        speech_at: float = Field(default=0, ge=0, le=MAX_SECONDS)
         clips: list[str] = Field(default_factory=list, max_length=5)
 
     class Cover(BaseModel):
         url: str = Field(max_length=2000)
         at: float = Field(ge=0, le=60)
+
+    class Clip(BaseModel):
+        url: str = Field(max_length=2000)
 
     def key(authorization: str = Header(default="")):
         # Only the hash is stored here; the key itself lives in the platform's secret store.
@@ -320,6 +358,15 @@ def web():
             except (ValueError, RuntimeError) as e:
                 raise HTTPException(422, str(e)[:400]) from e
         return Response(data, media_type="image/jpeg")
+
+    @api.post("/clip", dependencies=[Depends(key)])
+    def clip(job: Clip):
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                _download(job.url, Path(tmp) / "clip", "The clip")
+                return facts(Path(tmp) / "clip")
+            except (ValueError, RuntimeError) as e:
+                raise HTTPException(422, str(e)[:400]) from e
 
     @api.get("/render/{call_id}", dependencies=[Depends(key)])
     async def collect(call_id: str):
