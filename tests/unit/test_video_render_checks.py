@@ -93,3 +93,40 @@ def test_the_music_reaches_the_target_level_and_dips_under_an_effect(renderer, t
     # AAC adds up to 1.6 dB on top of this, and the file must stay under -1.
     assert float(re.findall(r"Peak:\s+(-?[\d.]+) dBFS", report)[-1]) < -2.6
     assert _level(track, 4.1, 0.25) < _level(track, 2.0, 1.0) - 3
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+def test_a_cover_is_a_picture_even_past_the_end(renderer, tmp_path):
+    video = tmp_path / "v.mp4"
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=2", str(video)], check=True, timeout=60)
+    first, late = (renderer.still(video, at, tmp_path / f"{at}.jpg", FFMPEG) for at in (0.5, 30))
+    assert first[:2] == late[:2] == b"\xff\xd8"
+    assert first != late
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+def test_the_music_dips_under_a_voice_that_starts_where_it_should(renderer, tmp_path):
+    bed, voice = tmp_path / "bed.wav", tmp_path / "voice.wav"
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=150:r=48000:d=8", "-af", "volume=3", str(bed)], check=True)
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", "sine=f=4000:r=44100:d=3", str(voice)], check=True)
+    track = renderer._mix(tmp_path, 8.0, [], {}, (bed, 0.45), FFMPEG, (voice, 3.0))
+    assert _level(track, 4.0, 1.0) < _level(track, 1.0, 1.0) - 3
+    assert _level(track, 6.6, 0.5) > _level(track, 4.0, 1.0) + 3
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+def test_a_clip_says_how_long_it_is_and_whether_it_has_sound(renderer, tmp_path):
+    clip = tmp_path / "c.mp4"
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=3", "-f", "lavfi", "-i", "sine=d=3", str(clip)], check=True, timeout=60)
+    found = renderer.facts(clip, FFMPEG)
+    assert found["seconds"] == pytest.approx(3, abs=0.15)
+    assert found["sound"] is True
+    assert found["hdr"] is None
+    assert len(renderer.sound_of(clip, tmp_path / "s.mp3", FFMPEG)) > 10_000
+    with pytest.raises(RuntimeError):
+        renderer.facts(Path(__file__), FFMPEG)
+
+
+def test_only_our_own_files_are_downloaded(renderer, tmp_path):
+    with pytest.raises(ValueError):
+        renderer._download("https://example.com/v.mp4", tmp_path / "v", "The video")
