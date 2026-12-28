@@ -39,6 +39,7 @@ if _early_sentry_dsn:
     sentry_sdk.init(
         dsn=_early_sentry_dsn,
         send_default_pii=False,
+        include_local_variables=False,
         traces_sample_rate=0.0,   # No tracing until full init in lifespan
         environment=os.environ.get("ENVIRONMENT", "development"),
     )
@@ -181,6 +182,8 @@ async def lifespan(app: FastAPI):
                 # Additional configuration
                 attach_stacktrace=True,
                 send_default_pii=False,  # Don't send personally identifiable information
+                # A local is often a whole PDF: one copy per error filled the memory and left the server.
+                include_local_variables=False,
                 max_breadcrumbs=50,
                 before_send=_before_send,
             )
