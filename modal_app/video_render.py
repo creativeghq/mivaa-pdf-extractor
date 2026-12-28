@@ -41,10 +41,10 @@ app = modal.App("video-render")
 
 def _download(url: str, target: Path, what: str) -> None:
     """Streams one of our own public files to disk, refusing anything stored elsewhere or too large."""
-    import httpx
-
     if not url.startswith(STORAGE_PREFIX):
         raise ValueError(f"{what} must be stored on the platform.")
+    import httpx
+
     size = 0
     with httpx.stream("GET", url, timeout=60) as res, target.open("wb") as f:
         if res.status_code != 200:
