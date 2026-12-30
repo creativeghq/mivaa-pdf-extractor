@@ -2,7 +2,7 @@
 
 The model only answers WHICH numbered region shows a colour of the series; the hex is still the
 median of that region's own pixels. A tile partly covered by a later-drawn one (IZIDA stacks
-WHITE over GREY) is measured on its visible part only. Pure helpers here; fitz/PIL stay inside
+WHITE over GREY) is measured on its visible part only. Pure helpers here; pymupdf/PIL stay inside
 the functions that need them.
 """
 
@@ -102,11 +102,11 @@ def picked_regions(answer: Dict[str, Any], colours: Sequence[str], n_regions: in
 
 def annotated_leaf(page: Any, leaf: Rect, regions: Sequence[Dict[str, Any]]) -> bytes:
     """PNG of the leaf with every region outlined and numbered from 1."""
-    import fitz
+    import pymupdf
     from PIL import Image, ImageDraw
 
     zoom = RENDER_LONG_SIDE / max(leaf[2] - leaf[0], leaf[3] - leaf[1])
-    pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=fitz.Rect(*leaf), colorspace=fitz.csRGB, alpha=False)
+    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=pymupdf.Rect(*leaf), colorspace=pymupdf.csRGB, alpha=False)
     img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
     draw = ImageDraw.Draw(img)
     write = draw.text
@@ -121,9 +121,9 @@ def annotated_leaf(page: Any, leaf: Rect, regions: Sequence[Dict[str, Any]]) -> 
 
 
 def measure(page: Any, rect: Rect) -> Dict[str, Any]:
-    import fitz
+    import pymupdf
 
-    pixels = S._region_pixels(page, rect, fitz)
+    pixels = S._region_pixels(page, rect, pymupdf)
     if not pixels:
         return {}
     return {"hex": S.median_hex(pixels), "spread": round(S.spread(pixels), 1)}

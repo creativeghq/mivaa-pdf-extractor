@@ -7,10 +7,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
-try:
-    import pymupdf as fitz
-except ImportError:  # PyMuPDF older than 1.24 ships only the `fitz` name
-    import fitz
+import pymupdf
 
 Point = Tuple[float, float]
 Segment = Tuple[float, float, float, float]
@@ -57,7 +54,7 @@ def fold(text: str) -> str:
     return "".join(out)
 
 
-def _transformer(page: "fitz.Page"):
+def _transformer(page: "pymupdf.Page"):
     m = page.rotation_matrix
     a, b, c, d, e, f = m.a, m.b, m.c, m.d, m.e, m.f
 
@@ -138,7 +135,7 @@ def _image_coverage(bboxes: List[BBox], width: float, height: float) -> float:
     return len(covered) / float(n * n)
 
 
-def _content_bytes(page: "fitz.Page") -> int:
+def _content_bytes(page: "pymupdf.Page") -> int:
     """Decompressed size of the page's content streams, read before any path becomes a Python object."""
     try:
         return sum(len(page.parent.xref_stream(x) or b"") for x in page.get_contents())
@@ -146,7 +143,7 @@ def _content_bytes(page: "fitz.Page") -> int:
         return 0
 
 
-def extract_page(page: "fitz.Page", with_text: bool = True) -> PageGeometry:
+def extract_page(page: "pymupdf.Page", with_text: bool = True) -> PageGeometry:
     tp, tr = _transformer(page)
     rect = page.rect
     geom = PageGeometry(width=float(rect.width), height=float(rect.height))

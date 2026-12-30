@@ -159,8 +159,6 @@ async def download_image_to_base64(image_url: str) -> str:
         raise Exception(f"Error downloading image to base64: {str(e)}")
 
 
-# Extraction functions live in extractor_imports; tables go through TableExtractor.
-
 # Import OCR service
 from app.services.pdf.ocr_service import get_ocr_service, OCRConfig
 
@@ -190,11 +188,11 @@ from app.utils.ssrf_guard import MAX_PDF_BYTES
 
 
 def _embedded_image_as_png(doc, xref):
-    import fitz
+    import pymupdf
 
-    pix = fitz.Pixmap(doc, xref)
+    pix = pymupdf.Pixmap(doc, xref)
     if pix.alpha or (pix.colorspace is not None and pix.colorspace.n != 3):
-        pix = fitz.Pixmap(fitz.csRGB, pix)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
     return pix.tobytes("png")
 
 
@@ -544,8 +542,8 @@ class PDFProcessor:
             else:
                 # Image-only processing - get minimal metadata without text extraction
                 self.logger.info("📄 Skipping text extraction (extract_text=False) - extracting images only")
-                import fitz
-                doc = fitz.open(pdf_path)
+                import pymupdf
+                doc = pymupdf.open(pdf_path)
                 metadata = {
                     'page_count': len(doc),
                     'file_size': os.path.getsize(pdf_path)
@@ -733,7 +731,7 @@ class PDFProcessor:
             - extraction_stats: Dict with pymupdf_count, failed_count, total_pages
         """
         try:
-            import fitz
+            import pymupdf
             import gc
 
             # Create output directory for images
@@ -749,7 +747,7 @@ class PDFProcessor:
             page_list = processing_options.get('page_list')  # List of page numbers (1-indexed)
 
             # Open PDF to get page count
-            doc = fitz.open(pdf_path)
+            doc = pymupdf.open(pdf_path)
             total_pages = len(doc)
             doc.close()
 
@@ -982,11 +980,11 @@ class PDFProcessor:
         Returns:
             List of extracted image data
         """
-        import fitz
+        import pymupdf
         import gc
         import os
 
-        doc = fitz.open(pdf_path)
+        doc = pymupdf.open(pdf_path)
         extracted_images = []
 
         try:
@@ -1144,7 +1142,7 @@ class PDFProcessor:
 
                         # Render page at 250 DPI (matching PDFToImagesConverter quality)
                         zoom = PDF_CONSTANTS.FULL_PAGE_RENDER_ZOOM
-                        mat = fitz.Matrix(zoom, zoom)
+                        mat = pymupdf.Matrix(zoom, zoom)
                         pix = page.get_pixmap(matrix=mat, alpha=False)
 
                         # Convert pixmap to PIL via PNG (lossless intermediate)

@@ -532,13 +532,13 @@ async def create_kb_document_from_pdf(
     # Bind the caller-supplied workspace to the authenticated identity (invariant 1).
     workspace_id = await resolve_workspace_id(current_user, workspace_id)
     try:
-        import fitz  # PyMuPDF
+        import pymupdf
 
         # Read PDF file
         pdf_bytes = await file.read()
 
         # Extract text using PyMuPDF
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         text_content = ""
 
         for page in doc:
@@ -588,15 +588,16 @@ def _pdf_to_markdown(pdf_bytes: bytes) -> ExtractPdfTextResponse:
     import os
     import tempfile
 
-    import fitz  # PyMuPDF
+    import pymupdf
     import pymupdf4llm
 
+    pymupdf4llm.use_layout(False)  # with layout on, a 300-page PDF outlasts the request
     # Opened from a real path: pymupdf4llm reads doc.name on pages with drawn boxes, None for a stream.
     fd, path = tempfile.mkstemp(suffix=".pdf")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(pdf_bytes)
-        doc = fitz.open(path)
+        doc = pymupdf.open(path)
         try:
             page_count = doc.page_count
             pages = list(range(min(page_count, KB_PDF_MAX_PAGES)))

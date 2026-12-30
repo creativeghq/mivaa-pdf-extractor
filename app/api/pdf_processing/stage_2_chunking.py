@@ -9,7 +9,7 @@ Physical pages are what users see in catalogs.
 """
 
 import logging
-import fitz
+import pymupdf
 from typing import Dict, Any, List, Optional
 from app.utils.pdf_to_images import analyze_pdf_layout, get_physical_page_text
 
@@ -207,7 +207,7 @@ async def process_product_chunking(
             logger.info(f"      ♻️ Reusing existing temp PDF: {used_temp_path}")
 
         try:
-            doc = fitz.open(used_temp_path)
+            doc = pymupdf.open(used_temp_path)
             if catalog and hasattr(catalog, 'has_spread_layout'):
                 layout_analysis = catalog
                 logger.info("      ♻️ Reusing layout analysis from catalog")

@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Optional, Set
 
-import fitz  # PyMuPDF
+import pymupdf
 
 # A photo region is re-rendered at the native resolution of the embedded image under it,
 # never above this: past it the file grows and the picture does not.
@@ -19,7 +19,7 @@ UNBOXED_PHOTO_MIN_PAGE_SHARE = 0.15
 LOW_RES_MIN_SOURCE_PX = int(os.getenv("IMAGE_LOW_RES_MIN_SOURCE_PX", "400"))
 
 
-def assess_source_quality(region_pdf: "fitz.Rect", native_dpi: Optional[float]) -> Dict[str, Any]:
+def assess_source_quality(region_pdf: "pymupdf.Rect", native_dpi: Optional[float]) -> Dict[str, Any]:
     """The resolution the PDF actually holds for a photo region, not the render's.
 
     `sourcing: pending` defers the image's embedding until a better source was looked for.
@@ -34,7 +34,7 @@ def assess_source_quality(region_pdf: "fitz.Rect", native_dpi: Optional[float]) 
     return out
 
 
-def _embedded_images(page: "fitz.Page", bound: "fitz.Rect") -> List[Dict[str, Any]]:
+def _embedded_images(page: "pymupdf.Page", bound: "pymupdf.Rect") -> List[Dict[str, Any]]:
     """Placed raster images inside the rendered area, with their native DPI on the page."""
     out: List[Dict[str, Any]] = []
     try:
@@ -42,7 +42,7 @@ def _embedded_images(page: "fitz.Page", bound: "fitz.Rect") -> List[Dict[str, An
     except Exception:
         return out
     for info in infos:
-        full = fitz.Rect(info.get("bbox") or (0, 0, 0, 0))
+        full = pymupdf.Rect(info.get("bbox") or (0, 0, 0, 0))
         rect = full & bound
         w, h = info.get("width") or 0, info.get("height") or 0
         if rect.is_empty or full.width <= 0 or full.height <= 0 or not w or not h:
@@ -51,7 +51,7 @@ def _embedded_images(page: "fitz.Page", bound: "fitz.Rect") -> List[Dict[str, An
     return out
 
 
-def gutter_photo_regions(regions: List[Dict[str, Any]], embedded: List[Dict[str, Any]], bound: "fitz.Rect", to_pdf) -> List[Dict[str, Any]]:
+def gutter_photo_regions(regions: List[Dict[str, Any]], embedded: List[Dict[str, Any]], bound: "pymupdf.Rect", to_pdf) -> List[Dict[str, Any]]:
     """A photo printed across the fold of a spread is cropped whole, once.
 
     The half holding the photo's centre crops the full raster (`clip_pdf`, which crosses the
@@ -85,13 +85,13 @@ def gutter_photo_regions(regions: List[Dict[str, Any]], embedded: List[Dict[str,
     return out
 
 
-def _covered_by(region: "fitz.Rect", image: "fitz.Rect", share: float) -> bool:
+def _covered_by(region: "pymupdf.Rect", image: "pymupdf.Rect", share: float) -> bool:
     area = region.width * region.height
     inter = region & image
     return area > 0 and not inter.is_empty and (inter.width * inter.height) / area >= share
 
 
-def merge_split_photo_regions(regions: List[Dict[str, Any]], images: List["fitz.Rect"], to_pdf) -> List[Dict[str, Any]]:
+def merge_split_photo_regions(regions: List[Dict[str, Any]], images: List["pymupdf.Rect"], to_pdf) -> List[Dict[str, Any]]:
     """One photo the layout model cut into several regions becomes one region again.
 
     Each region belongs to the SMALLEST embedded image covering it, so two photos placed
@@ -121,7 +121,7 @@ def merge_split_photo_regions(regions: List[Dict[str, Any]], images: List["fitz.
     return [r for i, r in enumerate(regions) if i not in used] + merged
 
 
-def _trim_printed_bands(rect: "fitz.Rect", text_rects: List["fitz.Rect"]) -> "fitz.Rect":
+def _trim_printed_bands(rect: "pymupdf.Rect", text_rects: List["pymupdf.Rect"]) -> "pymupdf.Rect":
     """Cut the heading / footer printed over a full-bleed photo off its top and bottom.
 
     With them left in, the crop is a catalogue page and the classifier rightly rejects it.
@@ -135,11 +135,11 @@ def _trim_printed_bands(rect: "fitz.Rect", text_rects: List["fitz.Rect"]) -> "fi
             top = max(top, t.y1 + 2)
         elif t.y0 >= rect.y1 - band:
             bottom = min(bottom, t.y0 - 2)
-    return fitz.Rect(rect.x0, top, rect.x1, bottom) if bottom - top > rect.height * 0.5 else rect
+    return pymupdf.Rect(rect.x0, top, rect.x1, bottom) if bottom - top > rect.height * 0.5 else rect
 
 
-def unboxed_photo_regions(regions: List[Dict[str, Any]], embedded: List[Dict[str, Any]], bound: "fitz.Rect", zoom: float, to_pdf,
-                          text_rects: Optional[List["fitz.Rect"]] = None) -> List[Dict[str, Any]]:
+def unboxed_photo_regions(regions: List[Dict[str, Any]], embedded: List[Dict[str, Any]], bound: "pymupdf.Rect", zoom: float, to_pdf,
+                          text_rects: Optional[List["pymupdf.Rect"]] = None) -> List[Dict[str, Any]]:
     """Large placed photos no photo region overlaps, as regions in the render's pixel grid."""
     page_area = bound.width * bound.height
     photos = [to_pdf(r) for r in regions if r["region_type"] in PHOTO_REGION_TYPES]

@@ -60,7 +60,7 @@ async def _locate_by_vision(results: List[Dict[str, Any]], pdf_bytes: bytes, wor
 
     Mutates each result in place. A failed or unconfigured vision call leaves the stated reason.
     """
-    import fitz
+    import pymupdf
 
     from app.services.core.claude_models import SONNET
     from app.services.products import swatch_vision as V
@@ -77,7 +77,7 @@ async def _locate_by_vision(results: List[Dict[str, Any]], pdf_bytes: bytes, wor
         stats["errors"].append(f"prompt: {type(e).__name__}: {e}"[:200])
         return stats
     physical = await asyncio.to_thread(_physical_map, pdf_bytes)
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         for r in pending:
             p = r["product"]
@@ -136,7 +136,7 @@ async def sample_document_swatches(supabase: Any, document_id: str, pdf_bytes: O
     """Fill `colour_options[].hex` for every product of a document from the catalogue pages."""
     from datetime import datetime, timezone
 
-    import fitz
+    import pymupdf
 
     from app.services.discovery.series_facts import _all
     from app.services.pdf.ingestion_corrections import CORRECTED, DEGRADED, Correction, record
@@ -167,7 +167,7 @@ async def sample_document_swatches(supabase: Any, document_id: str, pdf_bytes: O
     def measure() -> List[Dict[str, Any]]:
         # Product pages are PHYSICAL (printed) pages; on a spread PDF two of them share one PDF page.
         physical = _physical_map(pdf_bytes)
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         by_pdf_page: Dict[int, List[Dict[str, Any]]] = {}
         cache: Dict[int, List[Dict[str, Any]]] = {}
         text: Dict[int, str] = {}
@@ -178,8 +178,8 @@ async def sample_document_swatches(supabase: Any, document_id: str, pdf_bytes: O
                 by_pdf_page[idx] = S.sample_page(None, idx + 1, doc=doc)
             page = doc[idx]
             mid = page.rect.width / 2.0
-            half = {"left": fitz.Rect(0, 0, mid, page.rect.height),
-                    "right": fitz.Rect(mid, 0, page.rect.width, page.rect.height)}.get(side, page.rect)
+            half = {"left": pymupdf.Rect(0, 0, mid, page.rect.height),
+                    "right": pymupdf.Rect(mid, 0, page.rect.width, page.rect.height)}.get(side, page.rect)
             cache[n] = [{**s, "page": n} for s in by_pdf_page[idx]
                         if half.x0 <= (s["rect"][0] + s["rect"][2]) / 2.0 <= half.x1]
             text[n] = S.fold(page.get_text("text", clip=half))

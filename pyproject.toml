@@ -124,7 +124,7 @@ strict_equality = true
 [[tool.mypy.overrides]]
 module = [
     "pymupdf4llm.*",
-    "fitz.*",
+    "pymupdf.*",
     "supabase.*",
     "postgrest.*",
 ]

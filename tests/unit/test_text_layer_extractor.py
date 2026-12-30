@@ -138,8 +138,8 @@ def test_every_reader_accepts_both_layout_versions():
 
 
 def test_a_real_pdf_with_a_ruled_table_routes_to_the_text_layer_and_keeps_every_number():
-    fitz = pytest.importorskip("fitz")
-    doc = fitz.open()
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     page.insert_text((50, 60), "BASIC TECHNICAL PARAMETERS", fontsize=18)
     for i in range(30):
@@ -203,16 +203,16 @@ def test_a_title_made_of_numbers_is_never_taken_as_a_table_title():
 
 
 def test_pdf_images_are_clipped_to_the_half_page_and_tiny_ones_dropped():
-    fitz = pytest.importorskip("fitz")
-    doc = fitz.open()
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
     page = doc.new_page(width=800, height=400)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 10, 10), False)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 10), False)
     pix.set_rect(pix.irect, (200, 100, 50))
-    page.insert_image(fitz.Rect(300, 50, 500, 150), pixmap=pix)
-    page.insert_image(fitz.Rect(10, 10, 20, 20), pixmap=pix)
+    page.insert_image(pymupdf.Rect(300, 50, 500, 150), pixmap=pix)
+    page.insert_image(pymupdf.Rect(10, 10, 20, 20), pixmap=pix)
     for i in range(40):
         page.insert_text((20, 200 + i * 4), "alpha beta gamma delta", fontsize=3)
-    left = tl.extract_page_content(page, fitz.Rect(0, 0, 400, 400), include_tables=False)
+    left = tl.extract_page_content(page, pymupdf.Rect(0, 0, 400, 400), include_tables=False)
     assert left["images"] == [(300.0, 50.0, 400.0, 150.0)] and left["tables"] == []
-    right = tl.extract_page_content(page, fitz.Rect(400, 0, 800, 400), include_tables=False)
+    right = tl.extract_page_content(page, pymupdf.Rect(400, 0, 800, 400), include_tables=False)
     assert right["images"] == [(400.0, 50.0, 500.0, 150.0)]

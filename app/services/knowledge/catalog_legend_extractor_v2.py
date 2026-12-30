@@ -20,7 +20,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set
 
-import fitz  # PyMuPDF
+import pymupdf
 import sentry_sdk
 
 from app.services.core.anthropic_error_reporter import report_anthropic_failure
@@ -190,7 +190,7 @@ def _global_certifications(legend_type: str, result: Dict[str, Any]) -> List[str
 def _render_and_shrink(pdf_path: str, page_index: int) -> bytes:
     """Render a page to PNG; fall back to JPEG + lower DPI until under 4 MB.
     Mirrors the robust renderer from product_spec_vision_extractor."""
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     try:
         for dpi in (PAGE_RENDER_DPI, 180, 150, 120):
             pix = doc[page_index].get_pixmap(dpi=dpi)

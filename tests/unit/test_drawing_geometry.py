@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("numpy")
-fitz = pytest.importorskip("pymupdf")
+pymupdf = pytest.importorskip("pymupdf")
 
 
 def _load_drawings():
@@ -84,7 +84,7 @@ def _quarter_arc(shape, cx, cy, r, pieces=1):
 
 
 def _pdf(build, width=842, height=595, rotate=0) -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=width, height=height)
     build(page)
     if rotate:
@@ -132,8 +132,8 @@ class TestScale:
 class TestPrintedRooms:
     def test_greek_label_with_name_and_enclosing_room(self):
         def build(p):
-            p.draw_rect(fitz.Rect(100, 100, 400, 300))
-            p.draw_rect(fitz.Rect(50, 50, 800, 550))
+            p.draw_rect(pymupdf.Rect(100, 100, 400, 300))
+            p.draw_rect(pymupdf.Rect(50, 50, 800, 550))
             _text(p, (200, 190), "ΚΟΥΖΙΝΑ")
             _text(p, (200, 205), "Ε=12,50 τ.μ.")
         page = analyze_pdf(_pdf(build))["pages"][0]
@@ -154,8 +154,8 @@ class TestPrintedRooms:
 
         def build(p):
             _text(p, (650, 570), "ΚΛΙΜΑΚΑ 1:50")
-            p.draw_rect(fitz.Rect(100, 100, 100 + 4 / mpp, 100 + 4 / mpp))
-            p.draw_rect(fitz.Rect(150, 150, 150 + 1.6 / mpp, 150 + 2.0 / mpp))
+            p.draw_rect(pymupdf.Rect(100, 100, 100 + 4 / mpp, 100 + 4 / mpp))
+            p.draw_rect(pymupdf.Rect(150, 150, 150 + 1.6 / mpp, 150 + 2.0 / mpp))
             _text(p, (160, 180), "ΥΠΝΟΔΩΜΑΤΙΟ")
             _text(p, (160, 195), "E=16.00 m²")
         page = analyze_pdf(_pdf(build))["pages"][0]
@@ -344,7 +344,7 @@ class TestWalls:
 class TestClassificationAndShape:
     def test_scan_and_empty(self):
         def build(p):
-            pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 40, 30), False)
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 40, 30), False)
             pix.clear_with(200)
             p.insert_image(p.rect, pixmap=pix)
         scan = analyze_pdf(_pdf(build))["pages"][0]
@@ -371,7 +371,7 @@ class TestClassificationAndShape:
         assert other["fingerprint"] != page["fingerprint"]
 
     def test_truncation(self):
-        doc = fitz.open()
+        doc = pymupdf.open()
         for _ in range(3):
             doc.new_page()
         data = doc.tobytes()
@@ -380,7 +380,7 @@ class TestClassificationAndShape:
 
     def test_rotation_matches_viewer(self):
         def build(p):
-            p.draw_rect(fitz.Rect(100, 100, 300, 200))
+            p.draw_rect(pymupdf.Rect(100, 100, 300, 200))
             _text(p, (150, 150), "Ε=10 τ.μ.")
         page = analyze_pdf(_pdf(build, rotate=90))["pages"][0]
         assert page["width_pt"] == 595 and page["height_pt"] == 842

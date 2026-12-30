@@ -2,7 +2,7 @@
 
 Hex comes from the median of the rendered swatch region, never from a model. Every refusal
 carries a reason so a colour left without hex is explained rather than silently skipped.
-Top-level imports are stdlib only; fitz is imported inside sample_page.
+Top-level imports are stdlib only; pymupdf is imported inside sample_page.
 """
 
 import re
@@ -228,11 +228,11 @@ def _dedupe(images):
     return out
 
 
-def _region_pixels(page, rect, fitz):
+def _region_pixels(page, rect, pymupdf):
     x0, y0, x1, y1 = rect
     dx, dy = (x1 - x0) * SHRINK, (y1 - y0) * SHRINK
-    clip = fitz.Rect(x0 + dx, y0 + dy, x1 - dx, y1 - dy)
-    pix = page.get_pixmap(dpi=DPI, clip=clip, colorspace=fitz.csRGB, alpha=False)
+    clip = pymupdf.Rect(x0 + dx, y0 + dy, x1 - dx, y1 - dy)
+    pix = page.get_pixmap(dpi=DPI, clip=clip, colorspace=pymupdf.csRGB, alpha=False)
     data = pix.samples
     n = pix.n
     return [(data[i], data[i + 1], data[i + 2]) for i in range(0, len(data) - n + 1, n)]
@@ -244,10 +244,10 @@ def sample_page(pdf_path, page_number: int, doc=None) -> list:
     Returns [{label, rect, hex, spread, layout, reason?}]; a pattern name or high spread keeps
     the measured hex but carries a reason.
     """
-    import fitz
+    import pymupdf
 
     own = doc is None
-    doc = doc or fitz.open(str(pdf_path))
+    doc = doc or pymupdf.open(str(pdf_path))
     try:
         page = doc[page_number - 1]
         scale = leaf_scale(page.rect.width, page.rect.height)
@@ -259,7 +259,7 @@ def sample_page(pdf_path, page_number: int, doc=None) -> list:
         paired += [(p, "caption_below") for p in pair_by_caption_below(words, rest)]
         out = []
         for p, layout in paired:
-            pixels = _region_pixels(page, p["image"]["rect"], fitz)
+            pixels = _region_pixels(page, p["image"]["rect"], pymupdf)
             if not pixels:
                 continue
             spr = spread(pixels)

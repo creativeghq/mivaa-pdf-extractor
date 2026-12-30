@@ -254,7 +254,7 @@ async def _process_product_images(
         if has_spread_layout and len(full_sheet_pages) == 2:
             # Spread layout: determine which physical page each image belongs to,
             # against BOTH halves of the sheet, then keep only this product's half.
-            import fitz
+            import pymupdf
 
             # Get sheet width for side detection
             sheet_width = 0
@@ -262,7 +262,7 @@ async def _process_product_images(
                 sheet_width = catalog.pdf_page_widths.get(pdf_idx, 0)
 
             if sheet_width == 0:
-                doc = fitz.open(stream=file_content, filetype="pdf")
+                doc = pymupdf.open(stream=file_content, filetype="pdf")
                 sheet = doc[pdf_idx]
                 sheet_width = sheet.rect.width
                 doc.close()

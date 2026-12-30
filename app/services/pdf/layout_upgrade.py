@@ -32,7 +32,7 @@ def _clip_origin(clip: Any) -> tuple:
 
 async def upgrade_cached_layout(document_id: str, supabase: Any, *, apply: bool = False) -> Dict[str, Any]:
     from app.api.pdf_processing.stage_1_layout_precompute import PDF_POINTS_TO_PIXEL_ZOOM, _plan_page
-    import fitz
+    import pymupdf
 
     log = logging.getLogger(__name__)
     db = supabase.client
@@ -57,7 +57,7 @@ async def upgrade_cached_layout(document_id: str, supabase: Any, *, apply: bool 
         handle.write(blob)
         path = handle.name
     try:
-        pdf = fitz.open(path)
+        pdf = pymupdf.open(path)
         for row in todo:
             meta = dict(row.get("analysis_metadata") or {})
             number = int(row["page_number"])

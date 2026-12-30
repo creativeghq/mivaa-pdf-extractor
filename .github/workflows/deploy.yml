@@ -529,12 +529,12 @@ jobs:
           python -c 'import cv2; print(\"OpenCV: OK\")'
           # Test PyMuPDF with detailed error handling
           echo 'Testing PyMuPDF installation...'
-          if python -c 'import sys; import fitz; print(\"PyMuPDF (fitz): OK - Version\", fitz.version[0]); print(\"PyMuPDF library path:\", fitz.__file__)' 2>/dev/null; then
+          if python -c 'import sys; import pymupdf; print(\"PyMuPDF: OK - Version\", pymupdf.version[0]); print(\"PyMuPDF library path:\", pymupdf.__file__)' 2>/dev/null; then
             echo '✅ PyMuPDF working correctly'
           else
-            echo '❌ PyMuPDF (fitz): FAILED'
+            echo '❌ PyMuPDF: FAILED'
             echo 'Detailed error:'
-            python -c 'import fitz' 2>&1 | head -5 || echo 'Import completely failed'
+            python -c 'import pymupdf' 2>&1 | head -5 || echo 'Import completely failed'
           fi
 
           if python -c 'import pymupdf4llm; print(\"PyMuPDF4LLM: OK\"); print(\"PyMuPDF4LLM path:\", pymupdf4llm.__file__)' 2>/dev/null; then

@@ -7,7 +7,7 @@ import os
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set
 
-import fitz  # PyMuPDF
+import pymupdf
 from PIL import Image
 
 from app.services.core.anthropic_error_reporter import report_anthropic_failure
@@ -94,7 +94,7 @@ def _render_pdf_page_to_bytes(
     brochure pages and is used as a fallback when PNG renders exceed the
     5 MB Claude limit (some high-res Harmony spreads produce 6-8 MB PNGs).
     """
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     try:
         pix = doc[page_index].get_pixmap(dpi=dpi)
         if fmt == "jpg":
@@ -373,7 +373,7 @@ def crowded_pages(pdf_path: str, product_names: Iterable[str], document_id: Opti
     patterns = [re.compile(r"(?<![A-Z0-9])" + re.escape(n) + r"(?![A-Z0-9])") for n in names]
     cache = _load_cache_page_texts(document_id) if document_id else {}
     out: Set[int] = set()
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     try:
         for i in range(doc.page_count):
             text = _normalize_for_match(doc[i].get_text() or cache.get(i, ""))
@@ -396,7 +396,7 @@ def _find_pdf_pages_by_text(
     if not needle:
         return []
 
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     matches: List[int] = []
     try:
         for i in range(doc.page_count):
@@ -419,7 +419,7 @@ def _resolve_pdf_pages_for_product(
     if not pdf_path or not os.path.exists(pdf_path):
         return []
 
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     total = doc.page_count
     doc.close()
 

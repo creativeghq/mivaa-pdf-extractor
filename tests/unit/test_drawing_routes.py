@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 pytest.importorskip("numpy")
-fitz = pytest.importorskip("pymupdf")
+pymupdf = pytest.importorskip("pymupdf")
 
 from fastapi import FastAPI, HTTPException, Request  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -49,7 +49,7 @@ class _Storage:
 
 @pytest.fixture
 def client(monkeypatch):
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=842, height=595)
     page.insert_text((100, 100), "SCALE 1:50")
     pdf = doc.tobytes()

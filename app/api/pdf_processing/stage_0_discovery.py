@@ -179,8 +179,8 @@ async def process_stage_0_discovery(
 
         # Quick page count check (fast, doesn't extract content)
         logger.info("🔧 Opening PDF with PyMuPDF to count pages...")
-        import fitz
-        quick_doc = fitz.open(temp_pdf_path)
+        import pymupdf
+        quick_doc = pymupdf.open(temp_pdf_path)
         page_count = len(quick_doc)
         quick_doc.close()
         logger.info(f"✅ PDF opened successfully: {page_count} pages")

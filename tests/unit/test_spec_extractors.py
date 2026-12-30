@@ -1,7 +1,7 @@
 """Spec extraction: flags by COLUMN, per-page failures reported, registry-mapped vision output,
 and a property extractor with no silent rule-based stand-in (#494 HIGH items).
 
-CI installs pytest only, so fitz / PIL / sentry_sdk and the app modules are stubbed and the
+CI installs pytest only, so pymupdf / PIL / sentry_sdk and the app modules are stubbed and the
 modules under test are loaded by path.
 """
 import asyncio
@@ -59,7 +59,7 @@ class _Registry:
 @pytest.fixture
 def mods():
     stubs = {
-        "fitz": types.SimpleNamespace(open=None, Document=object),
+        "pymupdf": types.SimpleNamespace(open=None, Document=object),
         "PIL": types.SimpleNamespace(Image=None),
         "sentry_sdk": types.SimpleNamespace(),
         "app": types.ModuleType("app"), "app.services": types.ModuleType("app.services"),
@@ -252,7 +252,7 @@ def test_a_page_naming_many_series_is_found_once_and_vision_skips_it_unless_it_i
     names = ["ARDENZA", "AMALFI", "CALMA", "HABITAT", "PISA", "TIBER"]
     texts = ["  ".join(names), "ARDENZA 60x120 Gold"]
     pages = [types.SimpleNamespace(get_text=lambda t=t: t) for t in texts]
-    monkeypatch.setattr(mods.psve, "fitz", types.SimpleNamespace(open=lambda p: _FakeDoc(pages)))
+    monkeypatch.setattr(mods.psve, "pymupdf", types.SimpleNamespace(open=lambda p: _FakeDoc(pages)))
     assert mods.psve.crowded_pages(str(pdf), [n.title() for n in names]) == {0}
     assert mods.psve.crowded_pages(str(pdf), names[:4]) == set()
 

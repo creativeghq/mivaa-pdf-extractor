@@ -57,9 +57,9 @@ def products_for_heading(heading: str, products: List[Dict[str, Any]]) -> List[D
 
 
 def plan(pdf_path: str, pages: List[int], products: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    import fitz
+    import pymupdf
 
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     out: List[Dict[str, Any]] = []
     for page_number in pages:
         content = tl.extract_page_content(doc[page_number - 1])

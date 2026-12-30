@@ -80,15 +80,15 @@ def _now() -> str:
 
 
 def _render_half(pdf_bytes: bytes, pdf_idx: int, side: str) -> bytes:
-    import fitz
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    import pymupdf
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         page = doc[pdf_idx]
         r = page.rect
-        clip = fitz.Rect(r.x0, r.y0, r.x0 + r.width / 2, r.y1) if side == "left" else \
-            fitz.Rect(r.x0 + r.width / 2, r.y0, r.x1, r.y1) if side == "right" else r
+        clip = pymupdf.Rect(r.x0, r.y0, r.x0 + r.width / 2, r.y1) if side == "left" else \
+            pymupdf.Rect(r.x0 + r.width / 2, r.y0, r.x1, r.y1) if side == "right" else r
         zoom = PAGE_PX / max(clip.width, clip.height)
-        return page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=clip).tobytes("png")
+        return page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip).tobytes("png")
     finally:
         doc.close()
 

@@ -218,7 +218,7 @@ class LabelContext:
 
 async def label_context(supabase: Any, document_id: str, pdf_bytes: bytes) -> Optional[LabelContext]:
     """The document's live images, their links, the series names in play and the PDF text layer."""
-    import fitz
+    import pymupdf
     from app.utils.pdf_to_images import analyze_pdf_layout
 
     db = getattr(supabase, "client", supabase)
@@ -253,7 +253,7 @@ async def label_context(supabase: Any, document_id: str, pdf_bytes: bytes) -> Op
         fh.write(pdf_bytes)
         fh.flush()
         layout = await asyncio.to_thread(analyze_pdf_layout, fh.name)
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         words = [doc[i].get_text("words") for i in range(doc.page_count)]
         sizes = [(doc[i].rect.width, doc[i].rect.height) for i in range(doc.page_count)]

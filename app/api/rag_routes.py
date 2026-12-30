@@ -3063,8 +3063,8 @@ async def process_document_with_discovery(
     # every stage below is per-page. Third location for this gap after #22 M9-6 and
     # #24 M11-6, which is why the rule now lives in one place.
     try:
-        import fitz as _fitz_bounds
-        with _fitz_bounds.open(stream=file_content, filetype="pdf") as _probe:
+        import pymupdf as _pdf_bounds
+        with _pdf_bounds.open(stream=file_content, filetype="pdf") as _probe:
             assert_page_count(len(_probe))
     except PdfBoundsError as _bounds_err:
         logger.error("❌ [BACKGROUND TASK] %s", _bounds_err)

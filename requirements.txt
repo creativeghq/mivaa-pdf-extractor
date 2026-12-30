@@ -12,8 +12,10 @@ fastapi[standard]>=0.163.2
 uvicorn[standard]>=0.24.0
 
 # PDF processing dependencies
-pymupdf4llm==0.0.12
-PyMuPDF>=1.23.26
+# Released together and must match. Both are pinned: a new default (layout-based table detection
+# in 1.28) changes what ingestion reads without any error.
+pymupdf==2.3
+pymupdf4llm==2.3
 # pypdf REMOVED 2026-08-01 (audit #300). pip-audit reported 36 known vulnerabilities against
 # the 4.3.1 this pin forced, and nothing in this repo imports it: its only consumer was
 # llama-index-readers-file, which is no longer a dependency (uv.lock still lists it and is

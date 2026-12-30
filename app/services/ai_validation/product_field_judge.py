@@ -130,12 +130,12 @@ class ProductFieldJudge:
     @staticmethod
     def _render_page(pdf, page_number: int) -> Optional[bytes]:
         """One page to PNG. Synchronous; callers run it off the event loop."""
-        import fitz
+        import pymupdf
 
         if page_number < 1 or page_number > len(pdf):
             return None
         zoom = RENDER_DPI / 72.0
-        pix = pdf[page_number - 1].get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        pix = pdf[page_number - 1].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
         return pix.tobytes("png")
 
     # ── writes ───────────────────────────────────────────────────────────────
@@ -302,9 +302,9 @@ class ProductFieldJudge:
             summary.update(status="skipped", reason="source PDF unavailable", skipped=len(products))
             return summary
 
-        import fitz
+        import pymupdf
 
-        pdf = fitz.open(stream=pdf_bytes, filetype="pdf")
+        pdf = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         try:
             for product in products:
                 outcome = await self._judge_one(pdf, product, document_id, prompt)

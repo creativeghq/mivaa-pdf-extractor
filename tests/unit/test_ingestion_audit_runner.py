@@ -32,11 +32,11 @@ sys.modules["app.services.discovery"].series_facts = _load("app.services.discove
 _load("app.services.images.label_linking", "app/services/images/label_linking.py")
 runner = _load("ingestion_audit_runner_under_test", "app/services/pdf/ingestion_audit_runner.py")
 
-fitz = pytest.importorskip("fitz")
+pymupdf = pytest.importorskip("pymupdf")
 
 
 def make_pdf(codes):
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     for i in range(30):
         page.insert_text((40, 40 + i * 12), "radiator heat output data sheet line", fontsize=8)

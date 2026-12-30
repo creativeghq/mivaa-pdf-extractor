@@ -278,7 +278,8 @@ def elements_from_content(content: Dict[str, Any], page_number: int, zoom: float
 def extract_tables(page: Any, clip: Any = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     tables: List[Dict[str, Any]] = []
     try:
-        for t in page.find_tables(clip=clip).tables:
+        # use_layout defaults to True since PyMuPDF 1.28: slower, and it drops ruled tables we read today.
+        for t in page.find_tables(clip=clip, use_layout=False).tables:
             rows = [[("" if c is None else str(c)) for c in row] for row in t.extract()]
             tables.append({"bbox": tuple(t.bbox), "rows": rows})
     except Exception as exc:

@@ -1077,7 +1077,7 @@ async def cleanup_product_memory(logger_instance: logging.Logger) -> None:
     logger_instance.debug(f"   Collected {collected_gen2} gen-2 objects (model caches, long-lived buffers)")
 
     # Drop the cross-product PDFProcessor singleton so the next product's
-    # Stage 3 starts fresh. Without this, fitz docs + image buffers
+    # Stage 3 starts fresh. Without this, pymupdf docs + image buffers
     # accumulate in module-level `_pdf_processor_instance` from
     # stage_3_images.py.
     try:

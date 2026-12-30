@@ -117,17 +117,17 @@ def test_merge_matches_catalogue_name_and_phrase():
 
 
 def test_sample_page_in_memory_pdf():
-    fitz = pytest.importorskip("fitz")
-    doc = fitz.open()
+    pymupdf = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
     page = doc.new_page(width=600, height=400)
     for name, rgb, x in (("WHITE", (0.9, 0.9, 0.85), 20), ("DARK", (0.2, 0.25, 0.3), 100)):
-        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 50, 50), False)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 50, 50), False)
         pix.set_rect(pix.irect, tuple(int(c * 255) for c in rgb))
-        page.insert_image(fitz.Rect(x, 20, x + 50, 70), pixmap=pix)
+        page.insert_image(pymupdf.Rect(x, 20, x + 50, 70), pixmap=pix)
         page.insert_text((x + 5, 27), name, fontsize=8)
-    chip = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 55, 14), False)
+    chip = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 55, 14), False)
     chip.set_rect(chip.irect, (180, 40, 40))
-    page.insert_image(fitz.Rect(20, 200, 75, 214), pixmap=chip)
+    page.insert_image(pymupdf.Rect(20, 200, 75, 214), pixmap=chip)
     page.insert_text((30, 226), "X4", fontsize=8)
     samples = {s["label"]: s for s in S.sample_page(None, 1, doc=doc)}
     assert set(samples) == {"WHITE", "DARK", "X4"}

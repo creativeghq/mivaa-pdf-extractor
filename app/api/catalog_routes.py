@@ -7,7 +7,7 @@ import logging
 import os
 from typing import Optional
 
-import fitz  # PyMuPDF — already installed for the main pipeline
+import pymupdf  # PyMuPDF — already installed for the main pipeline
 from fastapi import APIRouter, HTTPException, Request
 from PIL import Image
 from pydantic import BaseModel, Field
@@ -113,7 +113,7 @@ async def rasterize_pdf_page(payload: RasterizeRequest, request: Request) -> Ras
         raise HTTPException(status_code=500, detail=f"download failed: {e}")
 
     try:
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception as e:
         logger.exception("[catalog/rasterize] open failed")
         raise HTTPException(status_code=422, detail=f"invalid PDF: {e}")
@@ -128,7 +128,7 @@ async def rasterize_pdf_page(payload: RasterizeRequest, request: Request) -> Ras
         page = doc[payload.page_no - 1]
         zoom = payload.dpi / 72.0
         _assert_renderable(page, zoom)
-        matrix = fitz.Matrix(zoom, zoom)
+        matrix = pymupdf.Matrix(zoom, zoom)
         pix = page.get_pixmap(matrix=matrix, alpha=False)
         png_bytes = pix.tobytes("png")
 

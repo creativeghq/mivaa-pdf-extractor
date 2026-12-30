@@ -6,7 +6,7 @@ import io
 import os
 from typing import Any, Dict, List, Optional
 
-import fitz  # PyMuPDF
+import pymupdf
 from PIL import Image
 
 from app.api.pdf_processing.stage_1_layout_precompute import LAYOUT_RENDER_DPI, _render_physical_page
@@ -111,7 +111,7 @@ async def extract_region_crops_for_physical_pages(
 
     doc = None
     try:
-        doc = fitz.open(stream=file_content, filetype="pdf")
+        doc = pymupdf.open(stream=file_content, filetype="pdf")
 
         for physical_page in sorted(set(physical_pages)):
             if physical_page not in regions_by_page:
@@ -139,13 +139,13 @@ async def extract_region_crops_for_physical_pages(
                 page = doc[pdf_idx]
                 zoom = LAYOUT_RENDER_DPI / 72.0
 
-                def to_pdf(r: Dict[str, Any], b: "fitz.Rect" = bound_rect, z: float = zoom) -> "fitz.Rect":
-                    return fitz.Rect(b.x0 + r["x"] / z, b.y0 + r["y"] / z,
+                def to_pdf(r: Dict[str, Any], b: "pymupdf.Rect" = bound_rect, z: float = zoom) -> "pymupdf.Rect":
+                    return pymupdf.Rect(b.x0 + r["x"] / z, b.y0 + r["y"] / z,
                                      b.x0 + (r["x"] + r["width"]) / z, b.y0 + (r["y"] + r["height"]) / z)
 
                 embedded = _embedded_images(page, bound_rect)
                 regions = merge_split_photo_regions(regions, [e["rect"] for e in embedded], to_pdf)
-                text_rects = [fitz.Rect(b[:4]) for b in page.get_text("blocks", clip=bound_rect) if b[6] == 0 and b[4].strip()]
+                text_rects = [pymupdf.Rect(b[:4]) for b in page.get_text("blocks", clip=bound_rect) if b[6] == 0 and b[4].strip()]
                 regions = regions + unboxed_photo_regions(regions, embedded, bound_rect, zoom, to_pdf, text_rects)
                 if position in ("left", "right"):
                     regions = gutter_photo_regions(regions, embedded, bound_rect, to_pdf)
@@ -176,7 +176,7 @@ async def extract_region_crops_for_physical_pages(
 
                         crop_dpi = LAYOUT_RENDER_DPI
                         quality = None
-                        clip = fitz.Rect(region["clip_pdf"]) if region.get("clip_pdf") else to_pdf(region)
+                        clip = pymupdf.Rect(region["clip_pdf"]) if region.get("clip_pdf") else to_pdf(region)
                         if region.get("region_type") in PHOTO_REGION_TYPES:
                             native = [e["dpi"] for e in embedded if _covered_by(to_pdf(region), e["rect"], 0.5)]
                             if native:
@@ -188,7 +188,7 @@ async def extract_region_crops_for_physical_pages(
                                 quality.pop("sourcing", None)
                         if abs(crop_dpi - LAYOUT_RENDER_DPI) > LAYOUT_RENDER_DPI * 0.1 or region.get("clip_pdf"):
                             pix = page.get_pixmap(
-                                matrix=fitz.Matrix(crop_dpi / 72, crop_dpi / 72), clip=clip, alpha=False,
+                                matrix=pymupdf.Matrix(crop_dpi / 72, crop_dpi / 72), clip=clip, alpha=False,
                             )
                             cropped = Image.open(io.BytesIO(pix.tobytes("png")))
                             pix = None

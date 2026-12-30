@@ -63,7 +63,7 @@ import unicodedata
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf
 import sentry_sdk
 
 logger = logging.getLogger(__name__)
@@ -476,10 +476,10 @@ async def analyze_catalog_layout(
     await _progress(5, f"opening PDF at {pdf_path}")
 
     try:
-        doc = fitz.open(pdf_path)
+        doc = pymupdf.open(pdf_path)
     except Exception as e:
         logger.error(
-            f"[{job_id or '-'}] catalog_layout_analyzer: fitz.open failed: {e}",
+            f"[{job_id or '-'}] catalog_layout_analyzer: pymupdf.open failed: {e}",
             exc_info=True,
         )
         with sentry_sdk.configure_scope() as scope:

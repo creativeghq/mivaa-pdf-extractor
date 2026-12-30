@@ -22,7 +22,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf
 import sentry_sdk
 from app.services.metadata.field_registry import field_registry
 from app.services.utilities.prompt_registry import prefetch
@@ -166,7 +166,7 @@ def _split_merged_span(raw: str) -> List[str]:
     return [raw]
 
 
-def _extract_text_spans(doc: fitz.Document, page_index: int) -> List[Dict[str, Any]]:
+def _extract_text_spans(doc: pymupdf.Document, page_index: int) -> List[Dict[str, Any]]:
     """Flatten PyMuPDF's nested text dict into a flat list of spans with
     (text, x, y, width, height). Each span is one homogeneous run of text
     on a line — exactly what we need to map columns to values."""
@@ -429,13 +429,13 @@ def _tier_a_pymupdf(
     image_only_pages: List[int] = []
     pages_scanned = 0
     try:
-        doc = fitz.open(pdf_path)
+        doc = pymupdf.open(pdf_path)
     except Exception as e:
         # M3-15 (#16): a bare {} here is indistinguishable from "this page had
         # no specs on it". The marker keeps the two apart for the caller and in
         # the _source_tiers audit trail (pipeline convention 1).
         logger.warning(
-            f"product_spec_extractor_v2: fitz.open failed for tier_a: {e}"
+            f"product_spec_extractor_v2: pymupdf.open failed for tier_a: {e}"
         )
         return {"_tier_error": f"tier_a_open_failed: {str(e)[:200]}"}
     try:

@@ -10,7 +10,7 @@ import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf
 from PIL import Image
 
 from app.services.pdf.table_reader import reads_per_document, reread_flagged_tables
@@ -104,13 +104,13 @@ DEFAULT_OCR_PROMPT_FOR_STAGE_1_5 = (
     "Output JSON only - no commentary, no markdown."
 )
 
-# pdf-points → pixel scale for the render DPI above. fitz uses 72 dpi
+# pdf-points → pixel scale for the render DPI above. pymupdf uses 72 dpi
 # baseline. PDF_POINTS_TO_PIXEL_ZOOM = LAYOUT_RENDER_DPI / 72.
 PDF_POINTS_TO_PIXEL_ZOOM = LAYOUT_RENDER_DPI / 72.0
 
 
-def _clip_rect_for_position(page: "fitz.Page", position: str) -> Optional["fitz.Rect"]:
-    """Return the fitz.Rect to clip to for a physical page's `position`.
+def _clip_rect_for_position(page: "pymupdf.Page", position: str) -> Optional["pymupdf.Rect"]:
+    """Return the pymupdf.Rect to clip to for a physical page's `position`.
 
     `position` values come from `PDFLayoutAnalysis.physical_to_pdf_map`:
         single / full → full page (no clip)
@@ -123,26 +123,26 @@ def _clip_rect_for_position(page: "fitz.Page", position: str) -> Optional["fitz.
         rect = page.rect
         mid_x = rect.width / 2.0
         if position == "left":
-            return fitz.Rect(0, 0, mid_x, rect.height)
-        return fitz.Rect(mid_x, 0, rect.width, rect.height)
+            return pymupdf.Rect(0, 0, mid_x, rect.height)
+        return pymupdf.Rect(mid_x, 0, rect.width, rect.height)
     # single / full / unknown → full page; caller passes None to skip clip.
     return None
 
 
 def _render_physical_page(
-    doc: "fitz.Document",
+    doc: "pymupdf.Document",
     pdf_idx: int,
     position: str,
-) -> Tuple[Image.Image, "fitz.Rect"]:
+) -> Tuple[Image.Image, "pymupdf.Rect"]:
     """Render the half-page (or full sheet) for one physical page.
 
-    Returns the PIL image AND the fitz.Rect that bounded the render
+    Returns the PIL image AND the pymupdf.Rect that bounded the render
     in pdf-point space. The rect is needed by `_pymupdf_spans_in_clip`
     to scope text-extraction to the same area.
     """
     page = doc[pdf_idx]
     clip = _clip_rect_for_position(page, position)
-    matrix = fitz.Matrix(PDF_POINTS_TO_PIXEL_ZOOM, PDF_POINTS_TO_PIXEL_ZOOM)
+    matrix = pymupdf.Matrix(PDF_POINTS_TO_PIXEL_ZOOM, PDF_POINTS_TO_PIXEL_ZOOM)
     if clip is not None:
         pix = page.get_pixmap(matrix=matrix, clip=clip, alpha=False)
         bound_rect = clip
@@ -167,8 +167,8 @@ def _rendered_page_is_blank(image: "Image.Image") -> bool:
 
 
 def _pymupdf_spans_in_clip(
-    page: "fitz.Page",
-    clip: Optional["fitz.Rect"],
+    page: "pymupdf.Page",
+    clip: Optional["pymupdf.Rect"],
 ) -> List[Dict[str, Any]]:
     """Extract PyMuPDF spans intersecting `clip`, in pixel-space bboxes.
 
@@ -214,8 +214,8 @@ def _table_repair_enabled() -> bool:
 
 
 def _plan_page(
-    doc: "fitz.Document", physical_page: int, pdf_idx: int, position: str,
-) -> Tuple[Any, Dict[str, Any], Optional["fitz.Rect"], Optional[List[Dict[str, Any]]]]:
+    doc: "pymupdf.Document", physical_page: int, pdf_idx: int, position: str,
+) -> Tuple[Any, Dict[str, Any], Optional["pymupdf.Rect"], Optional[List[Dict[str, Any]]]]:
     page = doc[pdf_idx]
     clip = _clip_rect_for_position(page, position)
     if page.rotation:
@@ -434,7 +434,7 @@ async def precompute_document_layout(
     CIRCUIT_BREAKER_THRESHOLD = 3
 
     # ── Bounded-parallel page processing (perf: was strictly serial). ──────────
-    # fitz is NOT thread-safe across one handle, so each task opens its OWN
+    # pymupdf is NOT thread-safe across one handle, so each task opens its OWN
     # lightweight handle for just its render. Concurrency is bounded by chunk
     # size (caps concurrent renders → flat-ish memory) and matches Modal's
     # autoscale ceiling so PaddleOCR serves the fan-out.
@@ -459,7 +459,7 @@ async def precompute_document_layout(
         page_tables: Dict[str, int] = {}
         page_doc = None
         try:
-            page_doc = await asyncio.to_thread(fitz.open, pdf_path)
+            page_doc = await asyncio.to_thread(pymupdf.open, pdf_path)
             reference: Optional[Dict[str, Any]] = None
             use_text_layer = False
             if _text_layer_enabled():

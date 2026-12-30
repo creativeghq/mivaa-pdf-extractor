@@ -162,14 +162,14 @@ class PageEmbeddingService:
             return summary
 
         try:
-            import fitz  # PyMuPDF — already a pipeline dependency
+            import pymupdf  # PyMuPDF — already a pipeline dependency
         except ImportError:
             logger.error("❌ PyMuPDF unavailable — cannot render pages")
             summary["error"] = "pymupdf_unavailable"
             return summary
 
         try:
-            pdf = fitz.open(stream=pdf_bytes, filetype="pdf")
+            pdf = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         except Exception as e:
             logger.error(f"❌ Could not open PDF for document {document_id}: {e}")
             summary["error"] = f"invalid_pdf: {e}"
@@ -197,7 +197,7 @@ class PageEmbeddingService:
             )
 
             semaphore = asyncio.Semaphore(max(1, settings.page_embedding_concurrency))
-            # PyMuPDF is NOT thread-safe: a single fitz.Document must be touched by one
+            # PyMuPDF is NOT thread-safe: a single pymupdf.Document must be touched by one
             # thread at a time, and every render here runs in a worker thread against
             # the SAME document. Without this lock, concurrency > 1 races inside the C
             # layer — which does not raise cleanly, it corrupts or segfaults.
@@ -397,11 +397,11 @@ class PageEmbeddingService:
 
     def _render_page(self, pdf, page_number: int, dpi: int) -> Optional[Tuple[bytes, bytes, int, int]]:
         """Render one page to (PNG, JPEG). Synchronous — callers run it off the event loop."""
-        import fitz
+        import pymupdf
 
         page = pdf[page_number - 1]
         zoom = dpi / 72.0
-        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
         return pix.tobytes("png"), pix.tobytes("jpg", jpg_quality=CACHE_JPEG_QUALITY), pix.width, pix.height
 
     async def _embed_one_page(

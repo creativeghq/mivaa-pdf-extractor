@@ -2,16 +2,16 @@
 PDF Extraction Core Module
 
 This module contains the core PDF extraction functionality that was originally
-in the root extractor.py file. It provides functions for extracting markdown,
-tables, images, and metadata from PDF files.
+in the root extractor.py file. It provides functions for extracting markdown.
 """
 
-import pymupdf4llm
-import pathlib
-import json
-import os
-import fitz
 import re
+
+import pymupdf
+import pymupdf4llm
+
+# The layout model is several times slower and holds ~200MB more on a 4GB host.
+pymupdf4llm.use_layout(False)
 
 
 def _fix_glyph_names(text: str) -> str:
@@ -107,14 +107,14 @@ def extract_pdf_to_markdown(file_name, page_number):
 
         # Keep document open to prevent garbage collection
         try:
-            doc = fitz.open(file_name)
+            doc = pymupdf.open(file_name)
         except Exception as open_error:
             # If opening fails (e.g., "bad xref"), try with repair mode
             if "xref" in str(open_error).lower() or "damaged" in str(open_error).lower():
                 import logging
                 logging.getLogger(__name__).warning(f"PDF has structural issues ({open_error}), attempting repair...")
                 # PyMuPDF can sometimes repair PDFs automatically on open
-                doc = fitz.open(file_name, filetype="pdf")
+                doc = pymupdf.open(file_name, filetype="pdf")
             else:
                 raise
 
@@ -144,7 +144,7 @@ def extract_pdf_to_markdown(file_name, page_number):
     except ReferenceError as e:
         if "weakly-referenced object no longer exists" in str(e):
             # Retry with a fresh document object
-            doc = fitz.open(file_name)
+            doc = pymupdf.open(file_name)
             try:
                 markdown_text = pymupdf4llm.to_markdown(doc, pages=page_number_list, hdr_info=hdr_info)
                 markdown_text = _fix_glyph_names(markdown_text)
@@ -157,13 +157,13 @@ def extract_pdf_to_markdown(file_name, page_number):
 
 def extract_pdf_to_markdown_with_doc(doc, page_number):
     """
-    Extract PDF content as Markdown using an already-opened fitz.Document.
+    Extract PDF content as Markdown using an already-opened pymupdf.Document.
 
     This function keeps the document open to avoid garbage collection issues
     when processing pages one-by-one.
 
     Args:
-        doc: fitz.Document object (already opened)
+        doc: pymupdf.Document object (already opened)
         page_number: Specific page number to extract (None for all pages)
 
     Returns:
@@ -201,212 +201,3 @@ def extract_pdf_to_markdown_with_doc(doc, page_number):
             raise ValueError(f"Document object was garbage collected while processing page {page_number}. Try using extract_pdf_to_markdown() instead.") from e
         else:
             raise
-
-
-
-
-
-def extract_json_and_images(file_path, output_dir, page_number, batch_size=5, page_list=None):
-    """
-    Extract JSON and images from PDF with batch processing to reduce memory usage.
-
-    Args:
-        file_path: Path to the PDF file
-        output_dir: Directory to save extracted content
-        page_number: Specific page number to extract (None for all pages)
-        batch_size: Number of pages to process at once (default: 5 for memory efficiency)
-        page_list: Optional list of specific page numbers to extract (0-indexed).
-                   When provided, only these pages will be processed (for focused extraction).
-    """
-    import fitz
-    import gc
-
-    page_number_list = None
-    if page_number is not None:
-        page_number_list = [page_number-1]
-
-    image_path = os.path.join(output_dir, 'images')
-    os.makedirs(image_path, exist_ok=True)
-
-    # If processing specific page, use original method
-    if page_number_list is not None:
-        try:
-            md_text_images = pymupdf4llm.to_markdown(
-                doc=file_path,
-                pages=page_number_list,
-                page_chunks=True,
-                write_images=True,
-                image_path=image_path,
-                image_format="jpg",
-                dpi=200
-            )
-        except (ValueError, ReferenceError) as e:
-            if "not a textpage" in str(e) or "weakly-referenced object" in str(e):
-                # Skip this page - no images to extract
-                md_text_images = ""
-            else:
-                raise
-
-        # Normalize glyph names
-        md_text_images = _fix_glyph_names(str(md_text_images))
-
-        output_file = os.path.join(output_dir, "output.json")
-        pathlib.Path(output_file).write_text(json.dumps(md_text_images))
-        return
-
-    # ✅ OPTIMIZATION: If page_list is provided (focused extraction), only process those pages
-    if page_list is not None:
-        # Convert 1-indexed page numbers to 0-indexed for PyMuPDF
-        pages_to_process = [p - 1 if p > 0 else 0 for p in page_list]
-
-        # Process in batches for memory efficiency
-        all_markdown = []
-        for batch_start in range(0, len(pages_to_process), batch_size):
-            batch_end = min(batch_start + batch_size, len(pages_to_process))
-            batch_pages = pages_to_process[batch_start:batch_end]
-
-            # Extract markdown and images for this batch
-            try:
-                batch_markdown = pymupdf4llm.to_markdown(
-                    doc=file_path,
-                    pages=batch_pages,
-                    page_chunks=True,
-                    write_images=True,
-                    image_path=image_path,
-                    image_format="jpg",
-                    dpi=200
-                )
-                all_markdown.append(batch_markdown)
-            except (ValueError, ReferenceError) as e:
-                if "not a textpage" in str(e) or "weakly-referenced object" in str(e):
-                    # Skip this batch - problematic pages
-                    pass
-                else:
-                    raise
-
-            gc.collect()
-
-        # Combine all batches
-        combined_markdown = "\n\n".join(str(m) for m in all_markdown)
-
-        # Normalize glyph names
-        combined_markdown = _fix_glyph_names(combined_markdown)
-
-        output_file = os.path.join(output_dir, "output.json")
-        pathlib.Path(output_file).write_text(json.dumps(combined_markdown))
-        return
-
-    # For full PDF extraction, use batch processing to reduce memory usage
-    doc = fitz.open(file_path)
-    total_pages = len(doc)
-    all_markdown = []
-
-    try:
-        # Process pages in batches
-        for batch_start in range(0, total_pages, batch_size):
-            batch_end = min(batch_start + batch_size, total_pages)
-            batch_pages = list(range(batch_start, batch_end))
-
-            # Extract markdown and images for this batch
-            try:
-                batch_markdown = pymupdf4llm.to_markdown(
-                    doc=file_path,
-                    pages=batch_pages,
-                    page_chunks=True,
-                    write_images=True,
-                    image_path=image_path,
-                    image_format="jpg",
-                    dpi=200
-                )
-                all_markdown.append(batch_markdown)
-            except (ValueError, ReferenceError) as e:
-                if "not a textpage" in str(e) or "weakly-referenced object" in str(e):
-                    # Skip this batch - problematic pages
-                    pass
-                else:
-                    raise
-
-            # Force garbage collection after each batch to free memory
-            gc.collect()
-
-        # Combine all batches
-        combined_markdown = "\n\n".join(str(m) for m in all_markdown)
-
-        # Normalize glyph names
-        combined_markdown = _fix_glyph_names(combined_markdown)
-
-        output_file = os.path.join(output_dir, "output.json")
-        pathlib.Path(output_file).write_text(json.dumps(combined_markdown))
-
-    finally:
-        doc.close()
-        gc.collect()
-
-
-def extract_json_and_images_streaming(file_path, output_dir, batch_size=5):
-    """
-    Extract JSON and images from PDF using streaming/chunked processing.
-
-    This generator function yields markdown content and image info for each batch,
-    allowing memory to be freed between batches.
-
-    Args:
-        file_path: Path to the PDF file
-        output_dir: Directory to save extracted content
-        batch_size: Number of pages to process at once (default: 5)
-
-    Yields:
-        Tuple of (batch_number, markdown_content, image_count)
-    """
-    import fitz
-    import gc
-
-    image_path = os.path.join(output_dir, 'images')
-    os.makedirs(image_path, exist_ok=True)
-
-    doc = fitz.open(file_path)
-    total_pages = len(doc)
-
-    try:
-        # Process pages in batches
-        for batch_num, batch_start in enumerate(range(0, total_pages, batch_size)):
-            batch_end = min(batch_start + batch_size, total_pages)
-            batch_pages = list(range(batch_start, batch_end))
-
-            # Extract markdown and images for this batch
-            try:
-                batch_markdown = pymupdf4llm.to_markdown(
-                    doc=file_path,
-                    pages=batch_pages,
-                    page_chunks=True,
-                    write_images=True,
-                    image_path=image_path,
-                    image_format="jpg",
-                    dpi=200
-                )
-            except (ValueError, ReferenceError) as e:
-                if "not a textpage" in str(e) or "weakly-referenced object" in str(e):
-                    # Skip this batch - problematic pages
-                    batch_markdown = ""
-                else:
-                    raise
-
-            # Count images in this batch
-            image_files = os.listdir(image_path) if os.path.exists(image_path) else []
-            image_count = len([f for f in image_files if f.lower().endswith(('.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.webp'))])
-
-            # Normalize glyph names
-            batch_markdown_fixed = _fix_glyph_names(str(batch_markdown))
-
-            yield batch_num, batch_markdown_fixed, image_count
-
-            # Force garbage collection after each batch
-            gc.collect()
-
-    finally:
-        doc.close()
-        gc.collect()
-
-
-
-

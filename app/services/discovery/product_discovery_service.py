@@ -693,10 +693,10 @@ class ProductDiscoveryService:
                     raise ValueError("Either pdf_text or pdf_path must be provided for text-based discovery")
 
                 self.logger.info("📄 Extracting PDF text physical-page-by-page with progress tracking...")
-                import fitz
+                import pymupdf
 
                 # Extract page by page with progress logging
-                doc = fitz.open(pdf_path)
+                doc = pymupdf.open(pdf_path)
                 pdf_text_parts = []
                 
                 # Use layout analysis if available to iterate physical pages
@@ -1575,12 +1575,12 @@ class ProductDiscoveryService:
                     return {}
                 out: Dict[int, str] = {}
                 try:
-                    import fitz
+                    import pymupdf
                     if not _raw_layout["computed"]:
                         _raw_layout["computed"] = True
                         _raw_layout["layout"] = analyze_pdf_layout(pdf_path)
                     layout = _raw_layout["layout"]
-                    doc = fitz.open(pdf_path)
+                    doc = pymupdf.open(pdf_path)
                     try:
                         for page_idx0 in page_idxs0:
                             try:

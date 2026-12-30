@@ -151,7 +151,7 @@ def test_failed_vecs_upsert_is_not_recorded_as_embedded():
 
 
 def test_page_renders_are_serialized_because_pymupdf_is_not_thread_safe():
-    """Every page render runs in a worker thread against the SAME fitz.Document.
+    """Every page render runs in a worker thread against the SAME pymupdf.Document.
 
     PyMuPDF is not thread-safe, and the failure mode is not an exception — concurrent
     access corrupts or segfaults in the C layer, which surfaces as a worker dying
@@ -200,7 +200,7 @@ def test_page_text_comes_from_silver_not_from_the_pdf():
     the PDF is the layer violation behind every cache bug in this pipeline."""
     fn = _function_source(_PAGE_SOURCE, "_page_texts_from_silver")
     assert "document_chunks" in fn
-    assert "fitz" not in fn, "page text must not be re-extracted from the source PDF"
+    assert "pymupdf" not in fn, "page text must not be re-extracted from the source PDF"
 
 
 def test_page_budget_is_bounded_and_the_cap_is_reported():

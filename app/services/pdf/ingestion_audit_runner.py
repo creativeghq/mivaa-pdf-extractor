@@ -68,14 +68,14 @@ def loose_reference(words: List[Any]) -> set:
 
 
 def source_pages(pdf_bytes: bytes, layout_rows: List[Dict[str, Any]]) -> Dict[int, Dict[str, Any]]:
-    import fitz
+    import pymupdf
 
     out: Dict[int, Dict[str, Any]] = {}
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as handle:
         handle.write(pdf_bytes)
         path = handle.name
     try:
-        doc = fitz.open(path)
+        doc = pymupdf.open(path)
         for row in layout_rows:
             meta = row.get("analysis_metadata") or {}
             idx = meta.get("pdf_idx", int(row["page_number"]) - 1)
@@ -86,7 +86,7 @@ def source_pages(pdf_bytes: bytes, layout_rows: List[Dict[str, Any]]) -> Dict[in
             clip = None
             if position in ("left", "right"):
                 half = page.rect.width / 2.0
-                clip = fitz.Rect(0, 0, half, page.rect.height) if position == "left" else fitz.Rect(half, 0, page.rect.width, page.rect.height)
+                clip = pymupdf.Rect(0, 0, half, page.rect.height) if position == "left" else pymupdf.Rect(half, 0, page.rect.width, page.rect.height)
             words = [(w[0], w[1], w[2], w[3], w[4]) for w in page.get_text("words", clip=clip)]
             verdict = assess_text_layer(words, 0.0)
             usable = verdict.usable or len(words) >= 25

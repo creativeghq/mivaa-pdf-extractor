@@ -20,14 +20,14 @@ def _load_sampler():
 
 
 def main() -> None:
-    import fitz
+    import pymupdf
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--pdf", required=True)
     ap.add_argument("--pages", required=True)
     args = ap.parse_args()
     sampler = _load_sampler()
-    doc = fitz.open(args.pdf)
+    doc = pymupdf.open(args.pdf)
     pages = range(1, len(doc) + 1) if args.pages == "all" else [int(p) for p in args.pages.split(",")]
     result = {str(p): sampler.sample_page(args.pdf, p, doc=doc) for p in pages}
     print(json.dumps({k: v for k, v in result.items() if v}, indent=2))

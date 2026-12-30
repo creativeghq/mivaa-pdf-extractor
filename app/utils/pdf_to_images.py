@@ -2,7 +2,7 @@
 PDF to Images Converter
 
 Fast conversion of PDF pages to images for vision-based AI analysis.
-Uses PyMuPDF (fitz) for high-speed rendering.
+Uses PyMuPDF for high-speed rendering.
 
 Also includes spread layout detection for catalogs with 2-page spreads.
 """
@@ -14,7 +14,7 @@ from typing import List, Optional, Tuple, Dict, Any
 from dataclasses import dataclass
 from enum import Enum
 from PIL import Image
-import fitz  # PyMuPDF
+import pymupdf
 
 logger = logging.getLogger(__name__)
 
@@ -100,7 +100,7 @@ class PDFLayoutAnalysis:
         )
 
 
-def detect_full_spread_image(page: fitz.Page, threshold: float = 0.75) -> bool:
+def detect_full_spread_image(page: pymupdf.Page, threshold: float = 0.75) -> bool:
     """
     Detect if a spread page contains a full-width image that shouldn't be split.
 
@@ -175,7 +175,7 @@ def analyze_pdf_layout(pdf_path: str, progress_callback: Optional[Callable[[int,
     Returns:
         PDFLayoutAnalysis with complete layout information
     """
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     total_pdf_pages = len(doc)
 
     pages_info: List[PageLayoutInfo] = []
@@ -272,10 +272,10 @@ def analyze_pdf_layout(pdf_path: str, progress_callback: Optional[Callable[[int,
 
 
 def get_physical_page_text(
-    doc: fitz.Document,
+    doc: pymupdf.Document,
     layout: PDFLayoutAnalysis,
     physical_page: int
-) -> Tuple[str, Optional[fitz.Rect]]:
+) -> Tuple[str, Optional[pymupdf.Rect]]:
     """
     Get text content for a specific physical page.
 
@@ -328,7 +328,7 @@ def get_physical_page_text(
         # Left half of spread
         rect = page.rect
         mid_x = rect.width / 2
-        clip = fitz.Rect(0, 0, mid_x, rect.height)
+        clip = pymupdf.Rect(0, 0, mid_x, rect.height)
         text = page.get_text(clip=clip)
         return text, clip
 
@@ -336,7 +336,7 @@ def get_physical_page_text(
         # Right half of spread
         rect = page.rect
         mid_x = rect.width / 2
-        clip = fitz.Rect(mid_x, 0, rect.width, rect.height)
+        clip = pymupdf.Rect(mid_x, 0, rect.width, rect.height)
         text = page.get_text(clip=clip)
         return text, clip
 
@@ -357,7 +357,7 @@ def extract_text_with_physical_pages(pdf_path: str) -> Tuple[str, PDFLayoutAnaly
         Tuple of (markdown_text with physical page markers, layout_analysis)
     """
     layout = analyze_pdf_layout(pdf_path)
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
 
     text_parts = []
 
@@ -435,7 +435,7 @@ class PDFToImagesConverter:
         
         try:
             # Open PDF
-            doc = fitz.open(pdf_path)
+            doc = pymupdf.open(pdf_path)
             total_pages = len(doc)
             
             # Determine page range
@@ -450,7 +450,7 @@ class PDFToImagesConverter:
                     page = doc[page_num]
                     
                     # Render page to image
-                    mat = fitz.Matrix(self.zoom, self.zoom)
+                    mat = pymupdf.Matrix(self.zoom, self.zoom)
                     pix = page.get_pixmap(matrix=mat, alpha=False)
                     
                     # Convert to PIL Image
@@ -506,7 +506,7 @@ class PDFToImagesConverter:
         
         try:
             # Open PDF from bytes
-            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
             total_pages = len(doc)
             
             # Determine page range
@@ -518,7 +518,7 @@ class PDFToImagesConverter:
             for page_num in range(start_page, end_page):
                 try:
                     page = doc[page_num]
-                    mat = fitz.Matrix(self.zoom, self.zoom)
+                    mat = pymupdf.Matrix(self.zoom, self.zoom)
                     pix = page.get_pixmap(matrix=mat, alpha=False)
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                     

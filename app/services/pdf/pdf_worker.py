@@ -4,8 +4,7 @@ import logging
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
-# Import core extraction functions from centralized module
-from app.services.pdf.extractor_imports import (
+from app.core.extractor import (
     extract_pdf_to_markdown,
     extract_pdf_to_markdown_with_doc,
 )
@@ -50,11 +49,11 @@ def execute_pdf_extraction_job(
         # logging.basicConfig(...) # implementation specific
 
         # First, analyze the PDF to determine if it's image-based
-        import fitz
+        import pymupdf
         if not os.path.exists(pdf_path):
              raise PDFExtractionError(f"PDF file not found at path: {pdf_path}")
              
-        doc = fitz.open(pdf_path)
+        doc = pymupdf.open(pdf_path)
         total_pages = len(doc)
 
         # Sample pages strategically
@@ -216,8 +215,8 @@ def execute_pdf_extraction_job(
 
 def _extract_page_by_page_safe(pdf_path: str, processing_options: Dict) -> str:
     """Helper for safe page-by-page extraction."""
-    import fitz
-    doc = fitz.open(pdf_path)
+    import pymupdf
+    doc = pymupdf.open(pdf_path)
     total_pages = len(doc)
     content_chunks = []
     failed_pages = []
@@ -260,7 +259,7 @@ def extract_text_with_ocr_pages_standalone(
     on scanned / low-text pages. Layout regions are produced upstream by the
     PaddleOCR structural pass (Stage 1); this is a plain-text fallback only.
     """
-    import fitz
+    import pymupdf
     from PIL import Image
     import io
 
@@ -268,7 +267,7 @@ def extract_text_with_ocr_pages_standalone(
     ocr_config = OCRConfig(languages=ocr_languages, confidence_threshold=0.3, preprocessing_enabled=True)
     ocr_service = get_ocr_service(ocr_config)
 
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     if pages is None:
         pages = list(range(len(doc)))
 
@@ -279,7 +278,7 @@ def extract_text_with_ocr_pages_standalone(
 
         try:
             page = doc.load_page(page_num)
-            mat = fitz.Matrix(2.0, 2.0)
+            mat = pymupdf.Matrix(2.0, 2.0)
             pix = page.get_pixmap(matrix=mat)
             img_data = pix.tobytes('png')
             pix = None  # free mem
@@ -305,8 +304,8 @@ def extract_text_with_ocr_pages_standalone(
     return "\n".join(all_text)
 
 def _extract_metadata_standalone(pdf_path: str, text_len: int) -> Dict:
-    import fitz
-    doc = fitz.open(pdf_path)
+    import pymupdf
+    doc = pymupdf.open(pdf_path)
     meta = {
         'page_count': doc.page_count,
         'title': doc.metadata.get('title'),

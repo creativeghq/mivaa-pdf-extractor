@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-import fitz  # PyMuPDF
+import pymupdf
 from PIL import Image
 
 from app.config import get_settings
@@ -39,7 +39,7 @@ MAX_PAGES_TO_SCAN = 10  # cap on knowledge pages per catalog (last 10 pages)
 # ──────────────────────────────────────────────────────────────────────────
 
 def _render_pdf_page_to_png(pdf_path: str, page_index: int, dpi: int = PAGE_RENDER_DPI) -> bytes:
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     try:
         return doc[page_index].get_pixmap(dpi=dpi).tobytes("png")
     finally:
@@ -79,7 +79,7 @@ def _pages_to_scan(pdf_path: str) -> List[int]:
     (default 10) — Claude will classify them and non-knowledge pages get
     filtered by `page_type == 'none'`.
     """
-    doc = fitz.open(pdf_path)
+    doc = pymupdf.open(pdf_path)
     total = doc.page_count
     doc.close()
 

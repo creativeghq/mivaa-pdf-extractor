@@ -6,7 +6,7 @@ import hashlib
 from typing import List, Optional, Sequence
 
 from app.services.drawings.doors import detect_doors
-from app.services.drawings.geometry import PageGeometry, extract_page, fitz
+from app.services.drawings.geometry import PageGeometry, extract_page, pymupdf
 from app.services.drawings.rooms import printed_rooms
 from app.services.drawings.scale import find_scale, is_plausible
 from app.services.drawings.similar import find_similar, page_reason
@@ -111,7 +111,7 @@ def analyze_page(page, units_per_page_width: Optional[float]) -> dict:
 
 def _open(data: bytes):
     try:
-        return fitz.open(stream=data, filetype="pdf")
+        return pymupdf.open(stream=data, filetype="pdf")
     except Exception as e:  # noqa: BLE001 — any parse failure is "not a readable PDF"
         raise ValueError(f"not a readable PDF: {str(e)[:200]}") from e
 

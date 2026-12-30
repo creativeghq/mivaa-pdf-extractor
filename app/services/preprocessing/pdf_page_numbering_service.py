@@ -6,7 +6,7 @@ import os
 from datetime import datetime
 from typing import Optional, Dict, Any, Callable, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf
 
 from app.services.tracking.checkpoint_recovery_service import (
     checkpoint_recovery_service,
@@ -195,7 +195,7 @@ class PDFPageNumberingService:
             )
 
             # Open the PDF for editing
-            doc = fitz.open(input_path)
+            doc = pymupdf.open(input_path)
 
             # Process each PDF page using layout info
             for page_info in layout.pages:
@@ -274,8 +274,8 @@ class PDFPageNumberingService:
 
     def _add_page_number_to_spread(
         self,
-        page: fitz.Page,
-        rect: fitz.Rect,
+        page: pymupdf.Page,
+        rect: pymupdf.Rect,
         physical_page: int,
         side: str,  # "left" or "right"
         page_to_product: Dict[int, str]
@@ -332,8 +332,8 @@ class PDFPageNumberingService:
 
     def _add_page_number_to_single(
         self,
-        page: fitz.Page,
-        rect: fitz.Rect,
+        page: pymupdf.Page,
+        rect: pymupdf.Rect,
         physical_page: int,
         page_to_product: Dict[int, str]
     ) -> None:
@@ -377,17 +377,17 @@ class PDFPageNumberingService:
 
     def _add_text_background(
         self,
-        page: fitz.Page,
+        page: pymupdf.Page,
         x: float,
         y: float,
         text: str
     ) -> None:
         """Add a background rectangle behind text."""
-        font = fitz.Font(fontname=self.config["font_name"])
+        font = pymupdf.Font(fontname=self.config["font_name"])
         text_length = font.text_length(text, fontsize=self.config["font_size"])
         padding = self.config["background_padding"]
 
-        bg_rect = fitz.Rect(
+        bg_rect = pymupdf.Rect(
             x - padding,
             y - self.config["font_size"] - padding,
             x + text_length + padding,
@@ -395,7 +395,7 @@ class PDFPageNumberingService:
         )
         page.draw_rect(bg_rect, color=None, fill=self.config["background_color"])
 
-    def _calculate_position(self, rect: fitz.Rect, page_num: int) -> Tuple[float, float]:
+    def _calculate_position(self, rect: pymupdf.Rect, page_num: int) -> Tuple[float, float]:
         """
         Calculate the position for the page number based on config.
 
