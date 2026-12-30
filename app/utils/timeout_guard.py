@@ -158,7 +158,6 @@ class TimeoutConstants:
     # PDF Processing
     PDF_EXTRACTION_PER_PAGE = 10  # 10s per page
     PDF_FULL_EXTRACTION = 300  # 5min for full PDF
-    PYMUPDF4LLM_EXTRACTION = 180  # 3min for PyMuPDF4LLM
     
     # AI Model Calls
     CLAUDE_API_CALL = 120  # 2min for Claude API (chat / tool use)

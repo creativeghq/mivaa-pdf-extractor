@@ -146,7 +146,6 @@ class RAGService:
 
     async def index_pdf_content(
         self,
-        pdf_content: bytes = None,
         document_id: str = None,
         metadata: Optional[Dict[str, Any]] = None,
         catalog: Optional[Any] = None,
@@ -156,15 +155,13 @@ class RAGService:
         tracker: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
-        Index PDF content by extracting text, chunking, and generating embeddings.
+        Chunk page text and generate embeddings.
 
         Args:
-            pdf_content: PDF file content as bytes. Only used if page_chunks is None.
             document_id: Unique document identifier
             metadata: Document metadata including workspace_id, filename, etc.
             catalog: Optional product catalog for category tagging
-            page_chunks: Optional page-aware text data (preserves page numbers).
-                         When provided, PDF extraction is skipped.
+            page_chunks: Page-aware text (preserves page numbers), from the Stage 1 layout cache.
             progress_callback: Optional async callback for progress updates (current, total, step_name)
             layout_regions_by_page: Optional dict mapping 1-based page_number to layout regions
 
@@ -182,51 +179,14 @@ class RAGService:
 
             self.logger.info(f"📝 Indexing PDF content for document {document_id}")
 
-            # Step 1: Get text with page information
-            pages = None
-            if page_chunks:
-                self.logger.info(f"   ✅ Using page-aware data ({len(page_chunks)} pages)")
-                pages = page_chunks
-            else:
-                # NOTE (KB-ingestion, #248): this raw PyMuPDF4LLM branch is NOT the
-                # live catalog/KB text source. All ingestion goes through
-                # process_document_with_discovery → Stage 2 (process_product_chunking),
-                # which is cache-first off the PaddleOCR structural cache and ALWAYS
-                # passes page_chunks — so this branch is effectively unreached.
-                try:
-                    import pymupdf4llm
-                    import tempfile
-                    # Do NOT re-import `os` here — it's imported at module level (line 19).
-                    # A local `import os` rebinds it function-scoped and makes the
-                    # `os.getenv` calls below crash with UnboundLocalError when this
-                    # branch is skipped (caller-provided page_chunks path).
-
-                    # Save PDF bytes to temporary file (pymupdf4llm needs a file path)
-                    with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp_file:
-                        tmp_file.write(pdf_content)
-                        tmp_path = tmp_file.name
-
-                    try:
-                        # Extract markdown with page metadata
-                        self.logger.info("   📄 Extracting PDF with page metadata...")
-                        pages = pymupdf4llm.to_markdown(tmp_path, page_chunks=True)
-
-                        # Calculate total characters
-                        total_chars = sum(len(page.get('text', '')) for page in pages)
-                        self.logger.info(f"   ✅ Extracted {len(pages)} pages, {total_chars} characters from PDF")
-                    finally:
-                        # Clean up temporary file
-                        if os.path.exists(tmp_path):
-                            os.unlink(tmp_path)
-
-                except Exception as e:
-                    self.logger.error(f"   ❌ PDF text extraction failed: {e}")
-                    return {
-                        "success": False,
-                        "error": f"PDF extraction failed: {str(e)}",
-                        "chunks_created": 0,
-                        "chunk_ids": []
-                    }
+            if not page_chunks:
+                return {
+                    "success": False,
+                    "error": "no page text supplied",
+                    "chunks_created": 0,
+                    "chunk_ids": []
+                }
+            pages = page_chunks
 
             # Step 2: Create chunks using UnifiedChunkingService with page awareness
             try:

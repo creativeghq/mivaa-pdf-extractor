@@ -601,7 +601,7 @@ def _pdf_to_markdown(pdf_bytes: bytes) -> ExtractPdfTextResponse:
         try:
             page_count = doc.page_count
             pages = list(range(min(page_count, KB_PDF_MAX_PAGES)))
-            # hdr_info=False: header detection hangs on some PDFs (see app/core/extractor.py).
+            # hdr_info=False: header detection can hang forever on some PDFs.
             markdown = pymupdf4llm.to_markdown(doc, pages=pages, hdr_info=False) if pages else ""
         finally:
             doc.close()

@@ -1,10 +1,4 @@
-"""
-PDF Processing Service - Integration with existing PyMuPDF4LLM functionality
-
-This service wraps the existing extractor.py functionality to work with the
-production FastAPI application structure, providing async interfaces and
-proper error handling while leveraging the proven PDF extraction code.
-"""
+"""PDF Processing Service: extracts, stores and OCRs the images of a PDF."""
 
 import asyncio
 import base64
@@ -14,12 +8,10 @@ import os
 import tempfile
 import time
 import uuid
-import functools
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-import httpx
 from dataclasses import dataclass
 
 
@@ -55,11 +47,6 @@ class PDFProcessingConstants:
     # Image validation
     MAX_IMAGE_DIMENSION_FOR_SLIG: int = 1024  # Max dimension for SLIG classification
     OCR_TECHNICAL_CONFIDENCE_THRESHOLD: float = 0.6  # Confidence threshold for technical content
-
-    # Page analysis thresholds (used in pdf_worker.py)
-    LOW_TEXT_THRESHOLD: int = 50  # Characters per page for "low text" classification
-    VERY_LOW_TEXT_THRESHOLD: int = 10  # Characters per page for "very low text"
-    TEXT_TO_IMAGE_RATIO_THRESHOLD: float = 30.0  # Threshold for text-to-image ratio
 
     # Render settings
     LAYOUT_RENDER_DPI: int = 250  # DPI for layout detection rendering
@@ -169,7 +156,6 @@ from app.services.core.supabase_client import get_supabase_client
 from app.utils.exceptions import (
     PDFProcessingError,
     PDFExtractionError,
-    PDFDownloadError,
     PDFSizeError,
     PDFTimeoutError
 )
@@ -177,10 +163,7 @@ from app.utils.exceptions import (
 # Import unified chunking service (Step 6)
 from app.services.chunking.unified_chunking_service import UnifiedChunkingService, ChunkingConfig, ChunkingStrategy
 
-# Import worker for process isolation
-from app.services.pdf.pdf_worker import execute_pdf_extraction_job
 from app.services.pdf.embedded_image_format import to_readable_image
-from app.killable import KillableCrashed, KillableTimeout, run_killable
 from app.utils.cross_loop_lock import CrossLoopLock
 from app.utils.ssrf_guard import MAX_PDF_BYTES
 
@@ -200,7 +183,6 @@ def _embedded_image_as_png(doc, xref):
 class PDFProcessingResult:
     """Result of PDF processing operation"""
     document_id: str
-    markdown_content: str
     extracted_images: List[Dict[str, Any]]
     ocr_text: str  # Combined OCR text from all images
     ocr_results: List[Dict[str, Any]]  # Detailed OCR results per image
@@ -211,15 +193,11 @@ class PDFProcessingResult:
     character_count: int
     multimodal_enabled: bool = False
     temp_dir: Optional[str] = None  # Temp directory to cleanup when job completes
-    page_chunks: Optional[List[Dict[str, Any]]] = None  # page-aware text from PyMuPDF4LLM
 
 
 class PDFProcessor:
     """
-    Core PDF processing service using existing PyMuPDF4LLM functionality.
-    
-    This class provides async interfaces to the existing extractor.py functions,
-    adding proper error handling, logging, and integration with the FastAPI app.
+    PDF image extraction, with optional OCR of the extracted images.
     """
     
     def __init__(self, config: Optional[Dict[str, Any]] = None):
@@ -319,7 +297,7 @@ class PDFProcessor:
         progress_callback: Optional[callable] = None
     ) -> PDFProcessingResult:
         """
-        Process PDF from bytes and return markdown + images.
+        Extract the images of a PDF. Page text comes from the Stage 1 layout pass, never from here.
         
         Args:
             pdf_bytes: Raw PDF file bytes
@@ -410,66 +388,6 @@ class PDFProcessor:
                 raise
             raise PDFProcessingError(f"Unexpected error during PDF processing: {str(e)}") from e
     
-    async def process_pdf_from_url(
-        self,
-        pdf_url: str,
-        document_id: Optional[str] = None,
-        processing_options: Optional[Dict[str, Any]] = None,
-        progress_callback: Optional[callable] = None
-    ) -> PDFProcessingResult:
-        """
-        Process PDF from URL and return markdown + images.
-        
-        Args:
-            pdf_url: URL to PDF file
-            document_id: Optional document identifier
-            processing_options: Processing configuration options
-            
-        Returns:
-            PDFProcessingResult with extracted content and metadata
-            
-        Raises:
-            PDFDownloadError: If PDF download fails
-            PDFProcessingError: If processing fails
-        """
-        document_id = document_id or str(uuid.uuid4())
-        self.logger.info("Downloading PDF from URL for document %s: %s", document_id, pdf_url)
-        
-        # `pdf_url` arrives from a caller-supplied or DB-stored location, so this is an
-        # invariant-7 fetch: the guarded helper checks the scheme and resolved address of
-        # the URL AND of every redirect hop, and caps the body while streaming. The cap is
-        # the same one upload accepts (Settings.max_file_size), so a document we took by
-        # upload cannot be refused on the re-download path.
-        from app.utils.ssrf_guard import SSRFError, safe_fetch_bytes
-
-        try:
-            timeout = processing_options.get('download_timeout', 30) if processing_options else 30
-
-            fetched = await safe_fetch_bytes(pdf_url, max_bytes=MAX_PDF_BYTES, timeout=timeout)
-            if not fetched.ok:
-                raise PDFDownloadError(
-                    f"Failed to download PDF from {pdf_url}: HTTP {fetched.status_code}"
-                )
-
-            # Validate content type
-            content_type = fetched.content_type.lower()
-            if 'application/pdf' not in content_type and not pdf_url.lower().endswith('.pdf'):
-                self.logger.warning("Unexpected content type for PDF: %s", content_type)
-
-            pdf_bytes = fetched.content
-
-        except SSRFError as e:
-            raise PDFDownloadError(f"Blocked PDF URL {pdf_url}: {str(e)}") from e
-        except PDFDownloadError:
-            raise
-        except httpx.HTTPError as e:
-            raise PDFDownloadError(f"Failed to download PDF from {pdf_url}: {str(e)}") from e
-        except Exception as e:
-            raise PDFDownloadError(f"Unexpected error downloading PDF: {str(e)}") from e
-        
-        # Process the downloaded PDF
-        return await self.process_pdf_from_bytes(pdf_bytes, document_id, processing_options, progress_callback)
-    
     async def _process_pdf_file(
         self,
         pdf_path: str,
@@ -477,78 +395,15 @@ class PDFProcessor:
         processing_options: Dict[str, Any],
         progress_callback: Optional[callable] = None
     ) -> PDFProcessingResult:
-        """
-        Internal method to process PDF file using existing extractor functions.
-
-        This method runs the existing synchronous extractor functions in a thread pool
-        to maintain async compatibility.
-        """
-        loop = asyncio.get_event_loop()
-
+        """Extract the images and run OCR on them when `enable_multimodal` is set."""
         try:
-            # extract_text=False is used for image-only processing.
-            extract_text = processing_options.get('extract_text', True)
-
-            markdown_content = ""
-            metadata = {}
-            page_chunks = None
-
-            if extract_text:
-                # Extract markdown content using existing function with timeout
-                # Set a reasonable timeout for markdown extraction (5 minutes for large PDFs)
-                markdown_timeout = processing_options.get('markdown_timeout', 300)  # 5 minutes default
-
-                # Extract markdown content using isolated worker process
-                # Progress callback is limited with ProcessPool, we notify start here
-                if progress_callback:
-                    try:
-                        if not inspect.iscoroutinefunction(progress_callback):
-                            progress_callback(progress=10, details={"current_step": "Starting PDF extraction in isolated process"})
-                    except Exception:
-                        pass
-
-                try:
-                    # Execute in thread pool. Worker returns
-                    # (markdown_content, metadata, page_chunks, layout_regions_by_page);
-                    # the 4th element is always {} (layout comes from the PaddleOCR
-                    # structural pass in stage_1_layout_precompute, not this worker).
-                    # Filter out non-serializable objects (services, trackers) before passing to worker.
-                    filtered_options = {
-                        k: v for k, v in processing_options.items()
-                        if k not in ('checkpoint_recovery_service', 'progress_tracker', 'job_id')
-                    }
-                    # A KILLABLE subprocess, not a thread (#22 M9-5).
-                    markdown_content, metadata, page_chunks, _ = await loop.run_in_executor(
-                        self.executor,
-                        functools.partial(
-                            run_killable,
-                            execute_pdf_extraction_job,
-                            pdf_path,
-                            filtered_options,
-                            timeout=markdown_timeout,
-                            label="markdown extraction",
-                        ),
-                    )
-                except KillableTimeout:
-                    self.logger.error(f"Markdown extraction timed out after {markdown_timeout} seconds")
-                    raise PDFTimeoutError(f"Markdown extraction timed out after {markdown_timeout} seconds. The PDF may be corrupted or too complex.")
-                except KillableCrashed as e:
-                    # A thread cannot be OOM-killed on its own, so this outcome did not
-                    # previously exist as a distinguishable one — an out-of-memory PDF
-                    # took the whole worker with it. Now it is a reportable, retryable
-                    # failure of ONE document.
-                    self.logger.error(f"Markdown extraction worker died: {e}")
-                    raise PDFExtractionError(f"Markdown extraction worker died: {e}")
-            else:
-                # Image-only processing - get minimal metadata without text extraction
-                self.logger.info("📄 Skipping text extraction (extract_text=False) - extracting images only")
-                import pymupdf
-                doc = pymupdf.open(pdf_path)
-                metadata = {
-                    'page_count': len(doc),
-                    'file_size': os.path.getsize(pdf_path)
-                }
-                doc.close()
+            import pymupdf
+            doc = pymupdf.open(pdf_path)
+            metadata = {
+                'page_count': len(doc),
+                'file_size': os.path.getsize(pdf_path)
+            }
+            doc.close()
 
             # Extract images if requested
             extracted_images = []
@@ -570,27 +425,17 @@ class PDFProcessor:
                 )
             
             # Calculate content metrics
-            content_metrics = self._calculate_content_metrics(markdown_content)
+            content_metrics = self._calculate_content_metrics("")
             
             # Initialize OCR results
             ocr_text = ""
             ocr_results = []
 
-            # Intelligent multimodal detection
-            manual_multimodal = processing_options.get('enable_multimodal', None)
-            if manual_multimodal is not None:
-                # User explicitly set multimodal preference
-                multimodal_enabled = manual_multimodal
-                multimodal_reason = "manual_override"
-            else:
-                # Auto-detect if multimodal processing would be beneficial
-                multimodal_enabled = self._should_use_multimodal(extracted_images, markdown_content)
-                multimodal_reason = "auto_detected"
-
-            ocr_languages = processing_options.get('ocr_languages', ['en'])  # Define outside conditional
+            multimodal_enabled = bool(processing_options.get('enable_multimodal'))
+            ocr_languages = processing_options.get('ocr_languages', ['en'])
 
             self.logger.info(f"🔍 Multimodal: {'enabled' if multimodal_enabled else 'disabled'} "
-                           f"({multimodal_reason}, {len(extracted_images)} images available)")
+                           f"({len(extracted_images)} images available)")
 
             # Process images with OCR if multimodal is enabled
             if multimodal_enabled and extracted_images:
@@ -624,7 +469,6 @@ class PDFProcessor:
 
             return PDFProcessingResult(
                 document_id=document_id,
-                markdown_content=markdown_content,
                 extracted_images=extracted_images,
                 ocr_text=ocr_text,
                 ocr_results=ocr_results,
@@ -644,7 +488,6 @@ class PDFProcessor:
                 word_count=content_metrics['word_count'],
                 character_count=content_metrics['character_count'],
                 multimodal_enabled=multimodal_enabled,
-                page_chunks=page_chunks
             )
             
         except Exception as e:
@@ -652,66 +495,6 @@ class PDFProcessor:
             raise PDFExtractionError(f"Failed to parse PDF content: {str(e)}") from e
     
 
-
-    def _should_use_multimodal(self, extracted_images: List[Dict], markdown_content: str) -> bool:
-        """
-        Intelligent detection of whether multimodal processing would be beneficial.
-
-        Args:
-            extracted_images: List of extracted images
-            markdown_content: Extracted text content
-
-        Returns:
-            bool: True if multimodal processing is recommended
-
-        Note:
-            OCR uses 3-phase intelligent filtering (OpenCV → CLIP → PaddleOCR),
-            so enabling multimodal doesn't mean all images get OCR.
-            Only images with text patterns AND technical content get full OCR.
-        """
-        try:
-            # Criteria for multimodal processing
-            has_images = len(extracted_images) > 0
-            many_images = len(extracted_images) >= 3
-            very_many_images = len(extracted_images) >= 50  # Product catalogs
-            low_text_content = len(markdown_content.strip()) < 500
-            moderate_text_content = len(markdown_content.strip()) < 2000
-
-            # Calculate image-to-text ratio
-            text_length = len(markdown_content.strip())
-            image_count = len(extracted_images)
-            images_per_1000_chars = (image_count / max(text_length, 1)) * 1000 if text_length > 0 else image_count
-
-            # Decision logic
-            if not has_images:
-                return False  # No images → no multimodal needed
-
-            # Image-heavy documents (e.g. product catalogs) — many images carry spec text.
-            if very_many_images:
-                self.logger.info(f"   📚 Catalog detected: {image_count} images → enabling OCR")
-                return True
-
-            # High image-to-text ratio (e.g. 100 images / 10k chars) — likely a catalog.
-            if images_per_1000_chars > 5 and image_count >= 10:
-                self.logger.info(f"   📊 High image density: {images_per_1000_chars:.1f} images/1000 chars → enabling OCR")
-                return True
-
-            if many_images and low_text_content:
-                return True  # Many images + little text → likely visual document
-
-            if has_images and moderate_text_content:
-                return True  # Some images + moderate text → could benefit from multimodal
-
-            if len(extracted_images) >= 1 and low_text_content:
-                return True  # Any images + very little text → likely needs OCR
-
-            # Text-heavy document with few images → multimodal not needed
-            self.logger.info(f"   📄 Text-heavy document: {text_length} chars, {image_count} images → OCR not needed")
-            return False
-
-        except Exception as e:
-            self.logger.warning(f"Multimodal detection failed: {e}, defaulting to False")
-            return False
 
     async def _extract_images_async(
         self,

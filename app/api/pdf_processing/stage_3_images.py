@@ -226,7 +226,6 @@ async def _process_product_images(
         # (`_run_phase_3_ocr_for_product`) that fires after save_images_and_generate_clips.
         processing_options = {
             'extract_images': True,
-            'extract_text': False,
             'extract_tables': False,
             'enable_multimodal': False,
             'page_list': [pdf_page_1based],  # 1-based for pdf_processor
@@ -1035,7 +1034,6 @@ async def process_catalog_wide_icons(
         pdf_page_1based = pdf_idx + 1
         processing_options = {
             'extract_images': True,
-            'extract_text': False,
             'extract_tables': False,
             'enable_multimodal': False,  # icon-class step runs its own OCR — don't double-OCR.
             'page_list': [pdf_page_1based],

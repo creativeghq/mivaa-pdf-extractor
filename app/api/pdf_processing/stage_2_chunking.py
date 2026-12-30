@@ -310,7 +310,6 @@ async def process_product_chunking(
 
     # Create chunks with product-specific metadata
     chunk_result = await rag_service.index_pdf_content(
-        pdf_content=file_content,
         document_id=document_id,
         metadata={
             'filename': f"{product.name}_chunks",
