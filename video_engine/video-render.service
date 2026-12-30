@@ -1,0 +1,43 @@
+[Unit]
+Description=Creative Studio video renderer (bloodmotion), one video at a time
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+EnvironmentFile=/etc/video-render.env
+Environment=PATH=/opt/video-render/bin:/usr/bin:/bin PYTHONPATH=/opt/video-render/app PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
+RuntimeDirectory=video-render
+ExecStart=/opt/video-render/venv/bin/uvicorn video_engine.server:app --uds /run/video-render/api.sock --no-access-log
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=10
+
+# PDF work comes first: videos take what is left of the processors and end first when memory runs out.
+CPUWeight=10
+Nice=15
+MemoryMax=1800M
+MemorySwapMax=512M
+OOMScoreAdjust=900
+TasksMax=256
+
+# The program is young and draws pages with users' words in them, so it reaches no file, key or service of this server.
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+InaccessiblePaths=/var/www /etc/systemd/system /etc/nginx /etc/letsencrypt -/etc/mivaa-maintenance.env -/run/dbus -/run/systemd/private
+IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7 fe80::/10
+IPAddressAllow=127.0.0.53/32
+
+[Install]
+WantedBy=multi-user.target

@@ -1124,6 +1124,12 @@ jobs:
           systemctl list-timers mivaa-maintenance.timer --no-pager | head -2
           '
 
+      # A failure here never fails the deploy: Modal draws the videos while this renderer is away.
+      - name: 🎬 Install the video renderer
+        continue-on-error: true
+        run: |
+          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} 'bash /var/www/mivaa-pdf-extractor/video_engine/install.sh'
+
       # 6. Health Check & Diagnostics
       - name: 🏥 Health Check & Diagnostics
         run: |

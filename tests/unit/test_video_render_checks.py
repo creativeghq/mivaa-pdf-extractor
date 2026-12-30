@@ -5,14 +5,12 @@ import re
 import shutil
 import struct
 import subprocess
-import sys
 import wave
 from pathlib import Path
-from unittest.mock import MagicMock
 
 import pytest
 
-SOURCE = Path(__file__).resolve().parents[2] / "modal_app" / "video_render.py"
+SOURCE = Path(__file__).resolve().parents[2] / "video_engine" / "engine.py"
 W, H, FPS = 320, 400, 12
 
 
@@ -31,23 +29,46 @@ FFMPEG = _ffmpeg()
 
 @pytest.fixture(scope="module")
 def renderer():
-    real = sys.modules.get("modal")
-    sys.modules["modal"] = MagicMock()
-    try:
-        spec = importlib.util.spec_from_file_location("video_render", SOURCE)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-    finally:
-        if real is None:
-            del sys.modules["modal"]
-        else:
-            sys.modules["modal"] = real
+    spec = importlib.util.spec_from_file_location("video_engine_under_test", SOURCE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
     return module
 
 
-def test_a_video_is_checked_before_it_is_returned():
-    body = SOURCE.read_text(encoding="utf-8").split("def render(job", 1)[1].split("\n@app.function", 1)[0]
-    assert body.index("encode(") < body.index("problems(") < body.index("raise RuntimeError") < body.index("return video")
+JOB = {"html": "<head></head>", "width": W, "height": H, "fps": FPS, "duration": 4, "sound": False, "music": None, "music_gain": 0.4, "speech": None, "speech_at": 0, "clips": []}
+
+
+def _film(path: Path, source: str) -> Path:
+    joiner = ":" if "=" in source else "="
+    subprocess.run([FFMPEG, "-loglevel", "error", "-f", "lavfi", "-i", f"{source}{joiner}s={W}x{H}:r={FPS}", "-t", "4", "-pix_fmt", "yuv420p", str(path)], check=True)
+    return path
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+def test_the_next_engine_draws_what_the_first_one_got_wrong(renderer, tmp_path, monkeypatch):
+    def broken(*_):
+        raise RuntimeError("a script error")
+
+    engines = {"crash": broken, "blank": lambda j, c, f, out: (_film(out / "p.mp4", "color=c=0x2B2B27"), [], ["a", "b"]), "good": lambda j, c, f, out: (_film(out / "p.mp4", "testsrc2"), [], ["a", "b"])}
+    monkeypatch.setattr(renderer, "ENGINES", engines)
+    for n, first in enumerate(("crash", "blank")):
+        (tmp_path / str(n)).mkdir()
+        done = renderer.make(JOB, (first, "good"), tmp_path / str(n), FFMPEG)
+        assert done["engine"] == "good"
+        assert first in done["note"]
+        assert done["video"][4:8] == b"ftyp"
+    (tmp_path / "last").mkdir()
+    with pytest.raises(RuntimeError, match="empty picture"):
+        renderer.make(JOB, ("blank",), tmp_path / "last", FFMPEG)
+
+
+def test_bloodmotion_stops_on_a_page_error_and_reads_only_its_own_folder(renderer):
+    source = SOURCE.read_text(encoding="utf-8")
+    assert '"--strict"' in source.split("def _blood(", 1)[1]
+    assert '"BM_INSIDE": str(film)' in source
+    ours = "https://bgbavxtjlbvgplozizxu.supabase.co/a.jpg https://cdn.jsdelivr.net/x"
+    assert renderer.outside_hosts(ours) == set()
+    assert renderer.outside_hosts(f'{ours} "http://169.254.169.254/latest" https:\\/\\/evil.example\\/x') == {"169.254.169.254", "evil.example"}
 
 
 @pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
@@ -67,8 +88,9 @@ def test_each_fault_is_named(renderer, tmp_path, source, volume, expected):
         f.setsampwidth(2)
         f.setframerate(48000)
         f.writeframes(b"".join(struct.pack("<h", 12000 if n // 50 % 2 else -12000) for n in range(24000)))
-    renderer.encode(tmp_path, FPS, seconds, [{"at": 0.5, "sound": "beep", "gain": volume}], {"beep": beep}, None, FFMPEG)
-    found = renderer.problems(tmp_path, tmp_path / "out.mp4", W, H, FPS, seconds, True, FFMPEG)
+    track = renderer._mix(tmp_path, seconds, [{"at": 0.5, "sound": "beep", "gain": volume}], {"beep": beep}, None, FFMPEG)
+    video = renderer.join(renderer.encode(tmp_path, FPS, tmp_path / "picture.mp4", FFMPEG), track, tmp_path / "out.mp4", FFMPEG)
+    found = renderer.problems(video, renderer._shown_in(tmp_path), W, H, seconds, True, FFMPEG)
     assert len(found) == len(expected)
     for fault, words in zip(found, expected, strict=True):
         assert words in fault
