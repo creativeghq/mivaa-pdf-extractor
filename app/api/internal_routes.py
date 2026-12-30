@@ -1023,7 +1023,7 @@ async def regenerate_image_embeddings(
         logger.info(f"🎨 Starting image embedding regeneration for workspace: {request.workspace_id}")
 
         # Build query to find images (include vision_analysis for understanding embedding)
-        query = supabase.client.table('document_images').select('id, image_url, document_id, page_number, workspace_id, vision_analysis, material_properties')
+        query = supabase.client.table('document_images').select('id, image_url, document_id, page_number, workspace_id, vision_analysis, material_properties, has_slig_embedding, has_understanding_embedding, has_color_slig, has_texture_slig, has_style_slig, has_material_slig')
 
         # Apply filters
         query = query.eq('workspace_id', request.workspace_id)
@@ -1085,18 +1085,18 @@ async def regenerate_image_embeddings(
                     skipped += 1
                     continue
 
-                # Check if embeddings already exist (unless force_regenerate).
-                # Looks at the live primary visual collection (SLIG 768D).
+                # An image is done when every vector it can have is there; without a vision
+                # analysis only the visual one can be made.
                 if not request.force_regenerate:
-                    try:
-                        collection = vecs_service.get_or_create_collection("image_slig_embeddings", dimension=768)
-                        existing = collection.fetch(ids=[image_id])
-                        if existing and len(existing) > 0:
-                            logger.info(f"   ⏭️ Skipping image {image_id} - embeddings already exist")
-                            skipped += 1
-                            continue
-                    except Exception as e:
-                        logger.debug(f"   No existing embeddings for {image_id}: {e}")
+                    needed = ['has_slig_embedding']
+                    if image.get('vision_analysis'):
+                        needed += [
+                            'has_understanding_embedding', 'has_color_slig', 'has_texture_slig',
+                            'has_style_slig', 'has_material_slig',
+                        ]
+                    if all(image.get(flag) for flag in needed):
+                        skipped += 1
+                        continue
 
                 # Download image from Supabase Storage.
                 # `document_images.image_url` is written from PDF extraction / a
