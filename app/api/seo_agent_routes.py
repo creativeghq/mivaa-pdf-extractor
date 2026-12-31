@@ -56,7 +56,7 @@ def _attribution_from(body_attr: Optional[Dict[str, Any]]) -> Optional[CostAttri
 _ALLOWED_METHODS = {
     # SERP — Google
     "serp_google_organic", "serp_google_maps", "serp_google_local_finder",
-    "serp_google_news", "serp_google_images", "serp_google_jobs",
+    "serp_google_news", "serp_google_images",
     "serp_google_autocomplete", "serp_google_finance", "serp_google_ai_summary",
     "serp_google_locations",
     "serp_google_organic_task_post", "serp_google_organic_tasks_ready",
@@ -64,7 +64,7 @@ _ALLOWED_METHODS = {
     # SERP — other engines
     "serp_bing_organic", "serp_youtube_organic",
     "serp_youtube_video_info", "serp_youtube_video_subtitles", "serp_youtube_video_comments",
-    "serp_baidu_organic", "serp_yahoo_organic", "serp_naver_organic", "serp_seznam_organic",
+    "serp_yahoo_organic",
     # AI Optimization
     "ai_keyword_search_volume",
     "ai_llm_mentions_search", "ai_llm_mentions_top_pages",
@@ -267,13 +267,13 @@ class KeywordGapRequest(BaseModel):
 @router.post("/keyword-gap")
 async def keyword_gap(request: Request, body: KeywordGapRequest):
     """Keyword-gap analysis using DataForSEO Labs `domain_intersection`.
-    `intersections=False` returns keywords where target1 (you) does NOT
-    rank but target2 (competitor) does."""
+    `intersections=False` returns what target1 ranks for and target2 does NOT, so the
+    competitor goes first."""
     _check_secret(request)
     client = get_dataforseo_client()
     attribution = _attribution_from(body.attribution)
     result = await client.labs_domain_intersection(
-        targets=[body.your_domain, body.competitor_domain],
+        targets=[body.competitor_domain, body.your_domain],
         country_code=body.country_code, language_code=body.language_code,
         limit=body.limit, intersections=False,
         attribution=attribution,

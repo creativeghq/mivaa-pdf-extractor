@@ -241,6 +241,7 @@ class DataForSEOUnifiedClient:
             if login and password:
                 b64 = base64.b64encode(f"{login}:{password}".encode()).decode()
         self.b64 = b64
+        self._category_names: Dict[int, str] = {}
         if not self.b64:
             logger.warning("DataForSEO credentials missing — every call will fail with 401.")
 
@@ -660,15 +661,6 @@ class DataForSEOUnifiedClient:
                                 attribution=attribution, log_kind="serp",
                                 operation=f"serp.google.images:{keyword}")
 
-    async def serp_google_jobs(
-        self, *, keyword: str, country_code: Optional[str] = None, language_code: str = "en",
-        attribution: Optional[CostAttribution] = None,
-    ) -> DataForSEOResult:
-        body = [{"keyword": keyword, "location_code": country_to_location(country_code), "language_code": language_code}]
-        return await self._call("/serp/google/jobs/live/advanced", body,
-                                attribution=attribution, log_kind="serp",
-                                operation=f"serp.google.jobs:{keyword}")
-
     async def serp_google_autocomplete(
         self, *, keyword: str, country_code: Optional[str] = None, language_code: str = "en",
         attribution: Optional[CostAttribution] = None,
@@ -693,9 +685,9 @@ class DataForSEOUnifiedClient:
         attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
         body = [{"keyword": keyword, "location_code": country_to_location(country_code), "language_code": language_code}]
-        return await self._call("/serp/google/ai_summary/live/advanced", body,
+        return await self._call("/serp/google/ai_mode/live/advanced", body,
                                 attribution=attribution, log_kind="serp",
-                                operation=f"serp.google.ai_summary:{keyword}")
+                                operation=f"serp.google.ai_mode:{keyword}")
 
     async def serp_bing_organic(
         self, *, keyword: str, country_code: Optional[str] = None, language_code: str = "en",
@@ -742,15 +734,6 @@ class DataForSEOUnifiedClient:
                                 attribution=attribution, log_kind="serp",
                                 operation=f"serp.youtube.video_comments:{video_id}")
 
-    async def serp_baidu_organic(
-        self, *, keyword: str, language_code: str = "zh",
-        attribution: Optional[CostAttribution] = None,
-    ) -> DataForSEOResult:
-        body = [{"keyword": keyword, "language_code": language_code}]
-        return await self._call("/serp/baidu/organic/live/advanced", body,
-                                attribution=attribution, log_kind="serp",
-                                operation=f"serp.baidu.organic:{keyword}")
-
     async def serp_yahoo_organic(
         self, *, keyword: str, country_code: Optional[str] = None, language_code: str = "en",
         attribution: Optional[CostAttribution] = None,
@@ -759,24 +742,6 @@ class DataForSEOUnifiedClient:
         return await self._call("/serp/yahoo/organic/live/advanced", body,
                                 attribution=attribution, log_kind="serp",
                                 operation=f"serp.yahoo.organic:{keyword}")
-
-    async def serp_naver_organic(
-        self, *, keyword: str, language_code: str = "ko",
-        attribution: Optional[CostAttribution] = None,
-    ) -> DataForSEOResult:
-        body = [{"keyword": keyword, "language_code": language_code}]
-        return await self._call("/serp/naver/organic/live/advanced", body,
-                                attribution=attribution, log_kind="serp",
-                                operation=f"serp.naver.organic:{keyword}")
-
-    async def serp_seznam_organic(
-        self, *, keyword: str, language_code: str = "cs",
-        attribution: Optional[CostAttribution] = None,
-    ) -> DataForSEOResult:
-        body = [{"keyword": keyword, "language_code": language_code}]
-        return await self._call("/serp/seznam/organic/live/advanced", body,
-                                attribution=attribution, log_kind="serp",
-                                operation=f"serp.seznam.organic:{keyword}")
 
     # ────────── 2. AI Optimization API ──────────
 
@@ -1415,9 +1380,25 @@ class DataForSEOUnifiedClient:
             "location_code": country_to_location(country_code),
             "language_code": language_code,
         }]
-        return await self._call("/dataforseo_labs/google/categories_for_domain/live", body,
-                                attribution=attribution, log_kind="labs",
-                                operation=f"labs.categories_for_domain:{target}")
+        result = await self._call("/dataforseo_labs/google/categories_for_domain/live", body,
+                                  attribution=attribution, log_kind="labs",
+                                  operation=f"labs.categories_for_domain:{target}")
+        if result.ok and result.items:
+            names = await self._labs_category_names(attribution)
+            for item in result.items:
+                labels = [names[c] for c in (item.get("categories") or []) if c in names]
+                item["category_name"] = " / ".join(labels) or None
+        return result
+
+    async def _labs_category_names(self, attribution: Optional[CostAttribution]) -> Dict[int, str]:
+        """Code to name. The domain endpoint answers with bare codes; the list is free and fixed."""
+        if not self._category_names:
+            listed = await self._call("/dataforseo_labs/categories", method="GET", attribution=attribution,
+                                      log_kind="labs", operation="labs.categories")
+            self._category_names = {
+                c["category_code"]: c["category_name"] for c in listed.items
+                if c.get("category_code") is not None and c.get("category_name")}
+        return self._category_names
 
     async def labs_keywords_for_site(
         self, *, target: str, country_code: Optional[str] = None, language_code: str = "en",
@@ -1466,12 +1447,15 @@ class DataForSEOUnifiedClient:
         self, *, store: str, app_id: str, country_code: Optional[str] = None, language_code: str = "en",
         limit: int = 100, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        """store: google_play | app_store"""
-        path = f"/dataforseo_labs/{store}/keywords_for_app/live"
+        """store: google_play | app_store. DataForSEO publishes app keywords for the US only."""
+        engine = {"google_play": "google", "app_store": "apple"}.get(store)
+        if not engine:
+            return DataForSEOResult(ok=False, error=f"unknown app store {store!r} (google_play, app_store)", status_code=400)
+        path = f"/dataforseo_labs/{engine}/keywords_for_app/live"
         body = [{
             "app_id": app_id,
-            "location_code": country_to_location(country_code),
-            "language_code": language_code,
+            "location_code": country_to_location("US"),
+            "language_code": "en",
             "limit": min(limit, 1000),
         }]
         return await self._call(path, body, attribution=attribution, log_kind="labs",
@@ -1612,42 +1596,53 @@ class DataForSEOUnifiedClient:
                                 attribution=attribution, log_kind="labs",
                                 operation=f"onpage.pages:{task_id}")
 
-    async def onpage_duplicate_tags(
-        self, *, task_id: str, attribution: Optional[CostAttribution] = None,
+    async def _onpage_pages_where(
+        self, *, task_id: str, filters: List[Any], limit: int, operation: str,
+        attribution: Optional[CostAttribution],
     ) -> DataForSEOResult:
-        body = [{"id": task_id}]
-        return await self._call("/on_page/duplicate_tags", body,
-                                attribution=attribution, log_kind="labs",
-                                operation=f"onpage.duplicate_tags:{task_id}")
+        """The crawled pages carrying one problem. The per-problem endpoints refuse a call that
+        names no page or tag type, so a whole-site list has to come from the page list."""
+        body = [{"id": task_id, "limit": min(limit, 1000), "filters": filters}]
+        return await self._call("/on_page/pages", body, attribution=attribution, log_kind="labs",
+                                operation=f"{operation}:{task_id}")
+
+    async def onpage_duplicate_tags(
+        self, *, task_id: str, limit: int = 100, attribution: Optional[CostAttribution] = None,
+    ) -> DataForSEOResult:
+        return await self._onpage_pages_where(
+            task_id=task_id, limit=limit, attribution=attribution, operation="onpage.duplicate_tags",
+            filters=[["duplicate_title", "=", True], "or", ["duplicate_description", "=", True]])
 
     async def onpage_duplicate_content(
-        self, *, task_id: str, attribution: Optional[CostAttribution] = None,
+        self, *, task_id: str, limit: int = 100, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"id": task_id}]
-        return await self._call("/on_page/duplicate_content", body,
-                                attribution=attribution, log_kind="labs",
-                                operation=f"onpage.duplicate_content:{task_id}")
+        return await self._onpage_pages_where(
+            task_id=task_id, limit=limit, attribution=attribution, operation="onpage.duplicate_content",
+            filters=["duplicate_content", "=", True])
 
     async def onpage_redirect_chains(
-        self, *, task_id: str, attribution: Optional[CostAttribution] = None,
+        self, *, task_id: str, limit: int = 100, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"id": task_id}]
+        body = [{"id": task_id, "limit": min(limit, 1000)}]
         return await self._call("/on_page/redirect_chains", body,
                                 attribution=attribution, log_kind="labs",
                                 operation=f"onpage.redirect_chains:{task_id}")
 
     async def onpage_non_indexable(
-        self, *, task_id: str, attribution: Optional[CostAttribution] = None,
+        self, *, task_id: str, limit: int = 100, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"id": task_id}]
+        body = [{"id": task_id, "limit": min(limit, 1000)}]
         return await self._call("/on_page/non_indexable", body,
                                 attribution=attribution, log_kind="labs",
                                 operation=f"onpage.non_indexable:{task_id}")
 
     async def onpage_links(
-        self, *, task_id: str, limit: int = 100, attribution: Optional[CostAttribution] = None,
+        self, *, task_id: str, limit: int = 100, broken_only: bool = False,
+        attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"id": task_id, "limit": min(limit, 1000)}]
+        body: List[Dict[str, Any]] = [{"id": task_id, "limit": min(limit, 1000)}]
+        if broken_only:
+            body[0]["filters"] = ["is_broken", "=", True]
         return await self._call("/on_page/links", body,
                                 attribution=attribution, log_kind="labs",
                                 operation=f"onpage.links:{task_id}")
@@ -1662,12 +1657,12 @@ class DataForSEOUnifiedClient:
                                 operation=f"onpage.keyword_density:{task_id}")
 
     async def onpage_microdata(
-        self, *, task_id: str, attribution: Optional[CostAttribution] = None,
+        self, *, task_id: str, limit: int = 100, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"id": task_id}]
-        return await self._call("/on_page/microdata", body,
-                                attribution=attribution, log_kind="labs",
-                                operation=f"onpage.microdata:{task_id}")
+        """Pages whose structured data has errors."""
+        return await self._onpage_pages_where(
+            task_id=task_id, limit=limit, attribution=attribution, operation="onpage.microdata",
+            filters=["checks.has_micromarkup_errors", "=", True])
 
     async def onpage_lighthouse(
         self, *, url: str, for_mobile: bool = False, categories: Optional[List[str]] = None,
@@ -1766,7 +1761,8 @@ class DataForSEOUnifiedClient:
     async def domain_whois(
         self, *, target: str, attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"target": target}]
+        # `target` is not a field here: the call ignores it and answers with some other domain's record.
+        body = [{"limit": 1, "filters": ["domain", "=", target]}]
         return await self._call("/domain_analytics/whois/overview/live", body,
                                 attribution=attribution, log_kind="labs",
                                 operation=f"domain.whois:{target}")
