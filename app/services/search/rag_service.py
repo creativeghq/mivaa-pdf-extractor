@@ -1336,6 +1336,8 @@ class RAGService:
                 bool(has_text_query),
                 bool(page_embedding),
             ])
+            if not attempted_channels:
+                raise SearchFailedError("the picture could not be read, so nothing was searched")
             if not results and channel_errors and len(channel_errors) >= max(attempted_channels, 1):
                 raise SearchFailedError(f"every search channel failed: {channel_errors}")
 

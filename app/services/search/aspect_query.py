@@ -88,6 +88,7 @@ async def analyze_query_image(query_image: str) -> Tuple[Optional[Any], Optional
     # returned a string, so an unusable reply is typed rather than stringly-compared.
     try:
         from app.services.core.claude_tool_call import call_with_schema
+        from app.services.pdf.embedded_image_format import sniff_media_type
 
         result = await call_with_schema(
             task="aspect_query_vision_analysis",
@@ -98,7 +99,7 @@ async def analyze_query_image(query_image: str) -> Tuple[Optional[Any], Optional
                 "role": "user",
                 "content": [
                     {"type": "image", "source": {
-                        "type": "base64", "media_type": "image/jpeg", "data": image_b64,
+                        "type": "base64", "media_type": sniff_media_type(_b64.b64decode(image_b64[:64])), "data": image_b64,
                     }},
                     {"type": "text", "text": (
                         "Return a structured catalog-grade material analysis "

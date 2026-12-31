@@ -204,3 +204,29 @@ def test_enrichment_is_batched_not_per_row():
     assert "for r in ids" not in body and "for image_id in ids" not in body, (
         "no per-id query loop"
     )
+
+
+def test_the_picture_is_sent_under_its_own_format():
+    """A WebP sent as image/jpeg is refused by the model, and every image channel goes with it."""
+    assert "sniff_media_type(_b64.b64decode(image_b64[:64]))" in ASPECT_QUERY_SRC
+    assert '"media_type": "image/jpeg"' not in ASPECT_QUERY_SRC
+
+
+def test_a_search_with_nothing_to_search_with_is_not_an_empty_answer():
+    assert re.search(r"if not attempted_channels:\s+raise SearchFailedError", RAG_SERVICE_SRC)
+
+
+def test_every_ai_call_log_supplies_what_the_logger_requires():
+    """The failure log omitted two required arguments, so no failed Claude call was ever recorded."""
+    import ast
+
+    logger_src = (_ROOT / "app" / "services" / "core" / "ai_call_logger.py").read_text(encoding="utf-8")
+    fn = next(n for n in ast.walk(ast.parse(logger_src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "log_ai_call")
+    positional = [a.arg for a in fn.args.args if a.arg != "self"]
+    required = set(positional[: len(positional) - len(fn.args.defaults)])
+    required |= {a.arg for a, d in zip(fn.args.kwonlyargs, fn.args.kw_defaults) if d is None}
+    for path in (_ROOT / "app").rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "log_ai_call":
+                given = {k.arg for k in node.keywords}
+                assert None in given or required <= given, f"{path}:{node.lineno} omits {required - given}"

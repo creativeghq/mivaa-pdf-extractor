@@ -481,6 +481,7 @@ class RealImageAnalysisService:
 
             # Call Claude Vision API with base64 image (tracked)
             from app.services.core.claude_helper import tracked_claude_call
+            from app.services.pdf.embedded_image_format import sniff_media_type
             response = tracked_claude_call(
                 task="real_image_vision_validation",
                 model="claude-opus-5-5",
@@ -493,7 +494,7 @@ class RealImageAnalysisService:
                                 "type": "image",
                                 "source": {
                                     "type": "base64",
-                                    "media_type": "image/png",
+                                    "media_type": sniff_media_type(base64.b64decode(image_base64[:64])),
                                     "data": image_base64
                                 }
                             },
