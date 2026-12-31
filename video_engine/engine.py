@@ -54,7 +54,7 @@ def _download(url: str, target: Path, what: str) -> None:
 def still(video: Path, at: float, out: Path, ffmpeg: str = "ffmpeg") -> bytes:
     """The picture at one moment of a video; past the end it is the last one."""
     for args in (["-ss", f"{at}"], ["-sseof", "-0.2"]):
-        done = subprocess.run([ffmpeg, "-y", "-loglevel", "error", *args, "-i", str(video), "-frames:v", "1", "-q:v", "2", str(out)],
+        done = subprocess.run([ffmpeg, "-nostdin", "-y", "-loglevel", "error", *args, "-i", str(video), "-frames:v", "1", "-q:v", "2", str(out)],
                               capture_output=True, text=True, timeout=60)
         if done.returncode == 0 and out.exists() and out.stat().st_size:
             return out.read_bytes()
@@ -64,30 +64,40 @@ def still(video: Path, at: float, out: Path, ffmpeg: str = "ffmpeg") -> bytes:
 def facts(source: Path, ffmpeg: str = "ffmpeg") -> dict:
     """How long a clip is, whether it has sound, and whether a phone filmed it in HDR."""
     # Without an output ffmpeg always exits with an error, after printing what the file holds.
-    report = subprocess.run([ffmpeg, "-hide_banner", "-protocol_whitelist", "file", "-i", str(source)], capture_output=True, text=True, timeout=60).stderr
+    report = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-protocol_whitelist", "file", "-i", str(source)], capture_output=True, text=True, timeout=60).stderr
     length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", report)
     if not length or "Video:" not in report:
         raise RuntimeError("The clip could not be read.")
     hours, minutes, seconds = length.groups()
-    return {"seconds": int(hours) * 3600 + int(minutes) * 60 + float(seconds), "sound": "Audio:" in report,
-            "hdr": next((curve for curve in ("arib-std-b67", "smpte2084") if curve in report), None)}
+    matrix = re.search(r"Video:.*?\b(bt709|smpte170m|bt470bg|bt2020nc|gbr)\b", report)
+    size = re.search(r"Video:.*?\b(\d{2,5})x(\d{2,5})\b", report)
+    # A clip that does not name its colours is read as players do: HD is bt709, smaller is smpte170m.
+    hdr = next((curve for curve in ("arib-std-b67", "smpte2084") if curve in report), None)
+    usual = "bt2020nc" if hdr else "bt709" if size and min(map(int, size.groups())) >= 720 else "smpte170m"
+    return {"seconds": int(hours) * 3600 + int(minutes) * 60 + float(seconds), "sound": "Audio:" in report, "hdr": hdr,
+            "matrix": matrix.group(1) if matrix else usual}
 
 
 def sound_of(source: Path, out: Path, ffmpeg: str = "ffmpeg") -> bytes:
     """A clip's own sound as MP3, which the speech reader and the browser both take."""
     if not facts(source, ffmpeg)["sound"]:
         raise RuntimeError("The clip has no sound.")
-    _run([ffmpeg, "-y", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-vn", "-t", str(MAX_SECONDS),
+    _run([ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-vn", "-t", str(MAX_SECONDS),
           "-ar", "48000", "-b:a", "160k", str(out)], "The sound could not be read")
     return out.read_bytes()
 
 
-# An HDR picture shown as it is looks grey and washed out on every network.
-HDR_TO_SDR = ("zscale=pin=bt2020:min=bt2020nc:tin={}:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
-              "zscale=t=bt709:m=bt709:r=pc,format=yuvj420p,")
+def _clip_filter(found: dict, width: int, height: int, fps: int) -> str:
+    """Covers the output with the clip, in the colours a JPEG is read in (smpte170m); ffmpeg's own `scale` leaves those of the clip."""
+    resize = (f"fps={fps},zscale=w='ceil(max({width},iw*{height}/ih)/2)*2':h='ceil(max({height},ih*{width}/iw)/2)*2':f=bicubic:min={found['matrix']}")
+    if not found["hdr"]:
+        return f"{resize}:m=smpte170m:r=pc,format=yuvj420p"
+    # An HDR picture shown as it is looks grey on every network. Resized first: converting every pixel of a 4K clip takes twice as long.
+    return (f"{resize}:pin=bt2020:tin={found['hdr']},zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=smpte170m:r=pc,format=yuvj420p")
 
 
-def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: float, out: Path) -> dict[str, dict]:
+def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: float, out: Path, ffmpeg: str = "ffmpeg") -> dict[str, dict]:
     """Neither engine reads MP4 here, so each clip becomes numbered JPEGs at the output rate."""
     clips = {}
     for n, url in enumerate(urls):
@@ -95,11 +105,9 @@ def _clip_frames(urls: list[str], width: int, height: int, fps: int, duration: f
         folder.mkdir()
         source = folder / "source"
         _download(url, source, "A clip")
-        hdr = facts(source)["hdr"]
-        tone = HDR_TO_SDR.format(hdr) if hdr else ""
         done = subprocess.run(
-            ["ffmpeg", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-t", f"{duration}",
-             "-vf", f"fps={fps},{tone}scale={width}:{height}:force_original_aspect_ratio=increase", "-q:v", "2", str(folder / "%d.jpg")],
+            [ffmpeg, "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file", "-i", str(source), "-t", f"{duration}",
+             "-vf", _clip_filter(facts(source, ffmpeg), width, height, fps), "-q:v", "2", str(folder / "%d.jpg")],
             capture_output=True, text=True, timeout=180)
         count = len(list(folder.glob("*.jpg")))
         if done.returncode != 0 or not count:
@@ -180,7 +188,7 @@ def _run(args: list[str], failure: str) -> str:
 def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], music: tuple[Path, float] | None, ffmpeg: str,
          speech: tuple[Path, float] | None = None) -> Path:
     """One stereo track: the music dips under each effect and under speech, then the whole track is brought to TARGET_LUFS."""
-    args = [ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-t", f"{duration}", "-i", "anullsrc=r=48000:cl=stereo"]
+    args = [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-t", f"{duration}", "-i", "anullsrc=r=48000:cl=stereo"]
     filters, labels = [], ["[0:a]"]
     for n, cue in enumerate(cues):
         args += ["-i", str(sounds[cue["sound"]])]
@@ -210,26 +218,28 @@ def _mix(out: Path, duration: float, cues: list[dict], sounds: dict[str, Path], 
     gain = 0.0
     if music or speech:
         # Only a bed or a voice has a loudness worth matching; a few taps on silence would be pushed far too loud.
-        report = _run([ffmpeg, "-hide_banner", "-nostats", "-i", str(mixed), "-af", "ebur128", "-f", "null", "-"], "The sound could not be measured")
+        report = _run([ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-i", str(mixed), "-af", "ebur128", "-f", "null", "-"], "The sound could not be measured")
         loudness = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", report)[-1])
         if loudness > -60:
             gain = max(-MAX_GAIN_DB, min(MAX_GAIN_DB, TARGET_LUFS - loudness))
     track = out / "track.wav"
-    _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(mixed), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.7:level=disabled",
+    _run([ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", str(mixed), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.7:level=disabled",
           "-ar", "48000", str(track)], "The sound could not be levelled")
     return track
 
 
 def join(picture: Path, track: Path, out: Path, ffmpeg: str = "ffmpeg") -> Path:
     """Puts the sound under a finished picture without touching the picture."""
-    _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(picture), "-i", str(track), "-map", "0:v", "-map", "1:a",
+    _run([ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-i", str(picture), "-i", str(track), "-map", "0:v", "-map", "1:a",
           "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)], "The sound could not be added")
     return out
 
 
 def encode(frame_dir: Path, fps: int, out: Path, ffmpeg: str = "ffmpeg") -> Path:
-    _run([ffmpeg, "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(frame_dir / "%05d.jpg"),
+    _run([ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-framerate", str(fps), "-i", str(frame_dir / "%05d.jpg"),
           "-vf", "scale=in_range=pc:in_color_matrix=bt601:out_range=tv:out_color_matrix=bt709:flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+          # Social networks ask for a keyframe every two seconds; x264 alone leaves up to eight.
+          "-g", str(fps * 2),
           "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
           str(out)], "The video could not be encoded")
     return out
@@ -249,7 +259,7 @@ def problems(video: Path, shown: list[str], width: int, height: int, duration: f
     import statistics
 
     found = []
-    first = subprocess.run([ffmpeg, "-loglevel", "error", "-i", str(video), "-frames:v", "1", "-vf", "scale=64:64,format=gray", "-f", "rawvideo", "-"],
+    first = subprocess.run([ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(video), "-frames:v", "1", "-vf", "scale=64:64,format=gray", "-f", "rawvideo", "-"],
                            capture_output=True, timeout=60)
     if first.returncode != 0 or len(first.stdout) != 64 * 64:
         raise RuntimeError("The first frame could not be read.")
@@ -260,7 +270,7 @@ def problems(video: Path, shown: list[str], width: int, height: int, duration: f
     if still_for > FROZEN_SECONDS:
         found.append(f"the picture stands still for {still_for:.1f} seconds")
 
-    report = subprocess.run([ffmpeg, "-hide_banner", "-nostats", "-i", str(video), "-map", "0:a", "-af", "volumedetect", "-f", "null", "-"],
+    report = subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-i", str(video), "-map", "0:a", "-af", "volumedetect", "-f", "null", "-"],
                             capture_output=True, text=True, timeout=60).stderr
     peak = re.search(r"max_volume: (-?[\d.]+|-inf) dB", report)
     length = re.search(r"Duration: (\d+):(\d+):([\d.]+)", report)
@@ -309,7 +319,7 @@ def _blood_run(args: list[str], film: Path, env: dict[str, str]) -> str:
     keep = {k: os.environ[k] for k in ("PATH", "LANG", "TMPDIR") if k in os.environ}
     home = film.parent / "home"
     home.mkdir(exist_ok=True)
-    run = subprocess.Popen([BLOODMOTION, *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
+    run = subprocess.Popen([BLOODMOTION, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
                            env={**keep, "HOME": str(home), "BM_INSIDE": str(film), **env})
     try:
         said, _ = run.communicate(timeout=BLOODMOTION_SECONDS)
@@ -354,7 +364,7 @@ def make(job: dict, engines: tuple[str, ...], tmp: Path, ffmpeg: str = "ffmpeg")
     job = {**job, "fps": fps, "duration": duration}
     film = tmp / "film"
     film.mkdir()
-    clips = _clip_frames(job["clips"], job["width"], job["height"], fps, duration, film)
+    clips = _clip_frames(job["clips"], job["width"], job["height"], fps, duration, film, ffmpeg)
     music = (_music_file(job["music"], tmp), job["music_gain"]) if job["music"] else None
     speech = None
     if job["speech"]:

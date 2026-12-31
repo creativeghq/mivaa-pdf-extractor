@@ -152,3 +152,46 @@ def test_a_clip_says_how_long_it_is_and_whether_it_has_sound(renderer, tmp_path)
 def test_only_our_own_files_are_downloaded(renderer, tmp_path):
     with pytest.raises(ValueError):
         renderer._download("https://example.com/v.mp4", tmp_path / "v", "The video")
+
+
+def _middle(path: Path, matrix: str) -> list[int]:
+    """The colour in the middle of a picture, for a reader that expects `matrix`."""
+    return list(subprocess.run([FFMPEG, "-nostdin", "-loglevel", "error", "-i", str(path), "-frames:v", "1", "-vf",
+                                f"crop=2:2,zscale=min={matrix}:m=gbr:r=pc,format=gbrp,format=rgb24", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout[:3])
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+@pytest.mark.parametrize("colour", [(200, 60, 40), (40, 160, 60), (40, 80, 200), (200, 160, 120)])
+@pytest.mark.parametrize("kind", ["hd", "untagged", "small", "hdr"])
+def test_a_clip_keeps_its_colours(renderer, tmp_path, monkeypatch, colour, kind):
+    clip = tmp_path / "c.mp4"
+    size, matrix = ("320x180", "smpte170m") if kind == "small" else ("1280x720", "bt709")
+    tags = [] if kind in ("untagged", "small") else ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+    change, codec = f"zscale=min=gbr:m={matrix}:r=tv,format=yuv420p", ["-c:v", "libx264", "-crf", "8"]
+    if kind == "hdr":
+        change = "zscale=min=gbr:pin=bt709:tin=bt709:p=bt2020:t=arib-std-b67:m=bt2020nc:r=tv:npl=100,format=yuv420p10le"
+        codec, tags = ["-c:v", "libx265", "-x265-params", "log-level=error"], ["-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67"]
+    subprocess.run([FFMPEG, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", f"color=0x{bytes(colour).hex()}:s={size}:r={FPS}:d=0.3,format=gbrp",
+                    "-vf", change, *codec, *tags, str(clip)], check=True)
+    monkeypatch.setattr(renderer, "_download", lambda url, target, what: shutil.copy(clip, target))
+    made = renderer._clip_frames(["a"], W, H, FPS, 1, tmp_path, FFMPEG)["a"]
+    assert made["count"] >= 3
+    shown = _middle(tmp_path / "clip0" / "1.jpg", "smpte170m")
+    if kind == "hdr":
+        # Tone mapping darkens; what must hold is the balance between the three colours.
+        found = renderer.facts(clip, FFMPEG)
+        straight = renderer._clip_filter(found, W, H, FPS).replace("m=smpte170m:r=pc,format=yuvj420p", "m=gbr:r=pc,format=gbrp")
+        subprocess.run([FFMPEG, "-nostdin", "-loglevel", "error", "-i", str(clip), "-vf", straight, "-frames:v", "1", str(tmp_path / "r.png")], check=True)
+        colour = subprocess.run([FFMPEG, "-nostdin", "-loglevel", "error", "-i", str(tmp_path / "r.png"), "-vf", "crop=2:2,format=rgb24", "-f", "rawvideo", "-"],
+                                capture_output=True, check=True).stdout[:3]
+    assert shown == pytest.approx(list(colour), abs=4)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="needs ffmpeg")
+def test_the_backup_engine_sets_a_keyframe_every_two_seconds(renderer, tmp_path):
+    subprocess.run([FFMPEG, "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", f"testsrc2=s={W}x{H}:r={FPS}:d=5", "-start_number", "0", str(tmp_path / "%05d.jpg")], check=True)
+    video = renderer.encode(tmp_path, FPS, tmp_path / "v.mp4", FFMPEG)
+    said = subprocess.run([FFMPEG, "-nostdin", "-hide_banner", "-skip_frame", "nokey", "-i", str(video), "-vf", "showinfo", "-f", "null", "-"], capture_output=True, text=True).stderr
+    times = [float(at) for at in re.findall(r"pts_time:([\d.]+)", said)]
+    assert len(times) >= 3
+    assert max(b - a for a, b in zip(times, times[1:], strict=False)) <= 2

@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 DynamicUser=yes
 EnvironmentFile=/etc/video-render.env
+# /tmp is memory on this server; the pictures of a few long clips would fill it.
+Environment=TMPDIR=/var/tmp
 Environment=PATH=/opt/video-render/bin:/usr/bin:/bin PYTHONPATH=/opt/video-render/app PYTHONDONTWRITEBYTECODE=1 LANG=C.UTF-8
 RuntimeDirectory=video-render
 ExecStart=/opt/video-render/venv/bin/uvicorn video_engine.server:app --uds /run/video-render/api.sock --no-access-log
