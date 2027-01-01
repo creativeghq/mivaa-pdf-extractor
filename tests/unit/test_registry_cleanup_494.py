@@ -259,7 +259,7 @@ def test_a_labelled_or_roman_grade_matches_a_numeric_option():
 
 
 _STAGE4_FNS = ("_is_empty_value", "_category_of", "_flatten_for_canonicalization",
-               "_route_column_fields", "_extract_fields_from_chunk_text", "_registry_key",
+               "_route_column_fields", "_extract_fields_from_chunk_text", "_registry_key", "_drop_photo_guesses",
                "_merge_enriched_fields_into_metadata", "_iso_country")
 
 
@@ -320,6 +320,12 @@ def test_chunk_grout_lands_in_one_grout_color_codes_map(stage4):
     assert merged["grout_color_codes"] == grout
     assert merged["application"] == ["floor"]
     assert not [k for k in merged if k.startswith("grout_") and k != "grout_color_codes"]
+
+
+def test_a_tile_photo_never_names_the_body_or_the_use(stage4):
+    seen = {"material_subtype": "wood veneer", "subcategory": "wood veneer", "application": ["facade"], "style": "rustic"}
+    assert stage4._drop_photo_guesses(seen, "tiles") == {"style": "rustic"}
+    assert stage4._drop_photo_guesses(seen, "wood") == seen
 
 
 def test_a_scalar_already_holding_a_container_key_is_kept_not_crashed_on(stage4):

@@ -2245,6 +2245,13 @@ def _rollup_vision_analysis(vision_rows: List[Dict[str, Any]]) -> Dict[str, Any]
     return candidates
 
 
+def _drop_photo_guesses(candidates: Dict[str, Any], category: Optional[str]) -> Dict[str, Any]:
+    """A tile photo shows a look, never its body or where the maker allows it: a wood look read as "wood veneer"."""
+    if category != "tiles":
+        return candidates
+    return {k: v for k, v in candidates.items() if k not in ("material_subtype", "subcategory", "application")}
+
+
 def _registry_key(key: str, category: Optional[str] = None) -> Optional[str]:
     """The registry field `key` names (exact or unconverted alias), where the facet reader looks."""
     return field_registry.resolve_field_key(key, category) if field_registry.is_loaded else None
@@ -2692,7 +2699,8 @@ async def enrich_products_from_chunks_and_vision(
             ] if page_set else [])
 
             chunk_candidates = _extract_fields_from_chunk_text(combined_text)
-            vision_candidates = _rollup_vision_analysis(product_vision)
+            vision_candidates = _drop_photo_guesses(
+                _rollup_vision_analysis(product_vision), _category_of(metadata))
 
             # ── Stage 4.7.c: Product Spec Extractor v2 (3-tier hybrid) ─────
             # Tier A: PyMuPDF text-dict parser (free, deterministic)
