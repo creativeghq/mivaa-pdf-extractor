@@ -69,11 +69,24 @@ def _word(name: str) -> re.Pattern:
     return re.compile(r"\b" + re.escape(fold(name)) + r"\b")
 
 
-def series_pages(pages: Dict[int, str], name: str, all_names: Sequence[str] = ()) -> Dict[int, str]:
+def colours_of_others(products: Iterable[Dict[str, Any]], name: str) -> Set[str]:
+    """Colour names the other series print. A series called "Blanco" shares its name with everybody's white."""
+    out: Set[str] = set()
+    for p in products:
+        colours = (p.get("metadata") or {}).get("color") or (p.get("attributes") or {}).get("color") or []
+        if fold(p.get("name")) != fold(name):
+            out |= {fold(c) for c in (colours if isinstance(colours, list) else [colours]) if isinstance(c, str)}
+    return out
+
+
+def series_pages(pages: Dict[int, str], name: str, all_names: Sequence[str] = (), colours: Iterable[str] = ()) -> Dict[int, str]:
     """Pages that print the series name followed, within a line or the next, by a size: its own pages.
 
     A page naming CROWDED_PAGE_SERIES or more series (index, packing table) is catalogue-wide, not its own.
+    When the name is also another series' colour, only a page headed by it counts.
     """
+    if fold(name) in set(colours):
+        return {pg: t for pg, t in pages.items() if fold(next((ln for ln in t.splitlines() if ln.strip()), "")).strip("# *") == fold(name)}
     pat = re.compile(r"\b" + re.escape(fold(name)) + r"\b[^\n]{0,60}?(?:\n[^\n]{0,30}?)?\d{1,3}(?:[.,]\d)?\s*[x×]\s*\d{1,3}")
     others = [_word(n) for n in all_names if len(fold(n)) > 3]
     out = {}
@@ -84,13 +97,14 @@ def series_pages(pages: Dict[int, str], name: str, all_names: Sequence[str] = ()
     return out
 
 
-def own_pages(pages: Dict[int, str], name: str, all_names: Sequence[str], page_range: Iterable[Any] = ()) -> Dict[int, str]:
+def own_pages(pages: Dict[int, str], name: str, all_names: Sequence[str], page_range: Iterable[Any] = (),
+              colours: Iterable[str] = ()) -> Dict[int, str]:
     """The series' own pages: by name-then-size, else the discovered range's pages that name it.
 
     A catalogue that sets the name as a heading and the sizes in a table further down prints no size
     beside the name, so the first test finds nothing and every series would be skipped.
     """
-    found = series_pages(pages, name, all_names)
+    found = series_pages(pages, name, all_names, colours)
     if found:
         return found
     word = _word(name)
@@ -298,7 +312,7 @@ async def reconcile_document(supabase: Any, document_id: str, *, apply: bool = T
             continue
         summary["products"] += 1
         try:
-            own = own_pages(pages, p["name"], names, (p.get("metadata") or {}).get("page_range") or [])
+            own = own_pages(pages, p["name"], names, (p.get("metadata") or {}).get("page_range") or [], colours_of_others(products, p["name"]))
             corpus = "\n\n".join(f"[page {pg}]\n{normalize_text(t)}" for pg, t in sorted(own.items()))
             site_urls = [((r["document_images"].get("metadata") or {}).get("source_url"))
                          for r in db.table("image_product_associations").select("document_images!inner(extraction_layer, metadata)")

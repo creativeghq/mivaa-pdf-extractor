@@ -161,3 +161,12 @@ def test_a_page_beside_the_series_pages_naming_no_product_is_a_web_only_candidat
     urls = ["https://k.com/koralux-linear-max", "https://k.com/koralux-rondo-booster", "https://k.com/news/koralux-award", "https://k.com/contact", "https://k.com/downloads?category=koralux"]
     found = sm.series_only_on_site(urls, ["https://k.com/koralux-linear-max"], ["KORALUX LINEAR MAX"])
     assert found == ["https://k.com/koralux-rondo-booster"]
+
+
+def test_a_code_printed_after_a_size_names_the_size_and_moves_nothing():
+    c = _catalogue_tables()
+    index = c.code_index([{"id": "canella", "name": "Canella", "metadata": {"product_codes": ["M108"]}}])
+    north = "<table><tr><td>PORCELAIN</td><td>Ivory</td></tr><tr><td>120x120 rec · 48&quot;x48&quot;</td><td>M108</td></tr></table>"
+    assert c.chunk_owner(north, index) is None
+    assert c.table_owners({"table_data": {"rows": [["120x120 rec", "M108"]]}}, index) == set()
+    assert c.chunk_owner("M108 120x120", index) == "canella"

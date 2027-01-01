@@ -138,6 +138,7 @@ def describe(summary: Optional[Dict[str, Any]]) -> str:
 
 
 CODE_TOKEN = re.compile(r"\b[A-Z][A-Z0-9]{1,7}\b")
+SIZE_TOKEN = re.compile(r"\d\s*[xX×]\s*\d|\\times")
 CODE_SHARED_BY = 3
 
 
@@ -160,21 +161,27 @@ def code_index(products: Sequence[Dict[str, Any]]) -> Dict[str, Set[str]]:
     return {code: ids for code, ids in index.items() if len(ids) <= CODE_SHARED_BY}
 
 
+def row_codes(row: str) -> List[str]:
+    """Codes printed before the row's first size. After a size ("60x120 · M108") a code names that size and finish, not a model."""
+    size = SIZE_TOKEN.search(row)
+    return CODE_TOKEN.findall((row[:size.start()] if size else row).upper())
+
+
 def table_owners(table: Dict[str, Any], index: Dict[str, Set[str]]) -> Set[str]:
     """Products whose codes the table's model column names. A multi-model table belongs to each of them."""
     owners: Set[str] = set()
     for row in (table.get("table_data") or {}).get("rows") or []:
-        for cell in (row or [])[:2]:
-            for token in CODE_TOKEN.findall(str(cell or "").upper()):
-                owners |= index.get(token, set())
+        for token in row_codes(" ".join(str(cell or "") for cell in (row or [])[:2])):
+            owners |= index.get(token, set())
     return owners
 
 
 def chunk_owner(text: str, index: Dict[str, Set[str]]) -> Optional[str]:
     """The one product a text's model codes name. Text naming several is about the range and stays where it is."""
     owners: Set[str] = set()
-    for token in CODE_TOKEN.findall(text or ""):
-        owners |= index.get(token, set())
+    for row in re.split(r"</tr>|\n", text or ""):
+        for token in row_codes(re.sub(r"<[^>]+>", " ", row)):
+            owners |= index.get(token, set())
     return next(iter(owners)) if len(owners) == 1 else None
 
 

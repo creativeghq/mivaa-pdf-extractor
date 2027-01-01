@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
 
@@ -81,6 +82,23 @@ TABLE_REGION_TYPES = frozenset({"TABLE"})
 #: Used only when the Modal app matched no PP-DocLayoutV3 box to a block (or predates scores);
 #: `metadata.confidence_source` says which, so a default never reads as a measurement.
 DEFAULT_REGION_CONFIDENCE = 0.9
+
+
+_REFUSAL_SENTENCE = re.compile(r"The image is too blurry to recogni[sz]e any text content\.?", re.I)
+_CJK = r"\u3040-\u30ff\u3400-\u9fff"
+_CJK_RUN = re.compile(rf"\[[^\]\n]*[{_CJK}][^\]\n]*\]|[{_CJK}][{_CJK}\u3000-\u303f\uff00-\uffef\s]*")
+_WRITTEN = re.compile(r"[A-Za-z\u00c0-\u024f\u0370-\u03ff]")
+LATIN_PAGE_LETTERS = 30
+
+
+def drop_invented_text(content: str, page_text: str) -> str:
+    """Remove what the reader makes up on icons and empty cells: its refusal sentence, and Chinese on a Latin or Greek page."""
+    out = _REFUSAL_SENTENCE.sub("", content or "")
+    if len(_WRITTEN.findall(re.sub(r"<[^>]+>", "", _REFUSAL_SENTENCE.sub("", page_text or "")))) >= LATIN_PAGE_LETTERS:
+        out = _CJK_RUN.sub("", out)
+    if out == content:
+        return out
+    return re.sub(r"\n{3,}", "\n\n", out).strip() if re.search(r"\w", re.sub(r"<[^>]+>", "", out)) else ""
 
 
 @dataclass
@@ -200,6 +218,9 @@ def parse_parse_response(payload: Dict[str, Any]) -> List[PaddleRegion]:
             f"(non-numeric, non-finite, or zero-area bbox)"
         )
     out.sort(key=lambda r: r.order)
+    page_text = "\n".join(r.content for r in out)
+    for region in out:
+        region.content = drop_invented_text(region.content, page_text)
     return out
 
 

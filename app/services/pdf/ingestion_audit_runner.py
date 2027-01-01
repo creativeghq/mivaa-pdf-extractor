@@ -226,7 +226,7 @@ def series_coverage(collected: Dict[str, Any]) -> List[Dict[str, Any]]:
                     offered |= set(sr.fold(x).split())
         missing = [v for v in site_names[p["name"]]
                    if not any(sr.one_slip(w, o) for w in v.split() for o in offered) and set(v.split()) - common]
-        own = set(sr.series_pages(pages, p["name"], names))
+        own = set(sr.series_pages(pages, p["name"], names, sr.colours_of_others(collected["products"], p["name"])))
         # A page in the range of a product sharing the printed name ("Alchemy 30x90") is that product's, not outside.
         ranged = [q for q in collected["products"] if q is p or shares_series(tokens_of(p["name"]), tokens_of(q["name"]))]
         outside = sorted(own - {n for q in ranged for n in ((q.get("metadata") or {}).get("page_range") or []) if isinstance(n, int)})

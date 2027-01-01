@@ -14,7 +14,7 @@ import re
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-from app.services.discovery.series_reconcile import fold, normalize_text, one_slip, own_pages, sizes_in
+from app.services.discovery.series_reconcile import colours_of_others, fold, normalize_text, one_slip, own_pages, sizes_in
 
 logger = logging.getLogger(__name__)
 
@@ -303,7 +303,7 @@ async def build_range(supabase: Any, document_id: str, *, apply: bool = True, jo
             meta = p.get("metadata") or {}
             tables = db.table("product_tables").select("id, headers, table_data, extractor, metadata").eq("product_id", p["id"]).execute().data or []
             have = prepared_kinds(tables)
-            own = {**own_pages(pages, p["name"], names, meta.get("page_range") or []), **headed_pages(pages, p["name"], meta.get("page_range") or [])}
+            own = {**own_pages(pages, p["name"], names, meta.get("page_range") or [], colours_of_others(products, p["name"])), **headed_pages(pages, p["name"], meta.get("page_range") or [])}
             if not own or ("items" in have and ("decors" in have or not SPECIAL_WORDS.search("\n".join(own.values())))):
                 continue
             prompt = prompt or await load_prompt("extraction", TASK, stage="quality")

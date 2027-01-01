@@ -89,3 +89,14 @@ def test_phase_3_stores_the_structural_pass_text_for_a_photo_without_a_skip_reas
     branch = source[start:source.index('if extraction_layer == "full_render":', start)]
     assert '"ocr_text": region_text' in branch and '"ocr_skipped_reason": None' in branch
     assert "extract_text_from_image" not in branch
+
+
+def test_text_the_reader_invents_is_dropped_and_printed_text_stays():
+    p = _pipeline()
+    page = "Malla Hexagonal 32,5x22,5 Rodapie Romo Disponible en todos los formatos"
+    assert p.drop_invented_text("The image is too blurry to recognize any text content.", page) == ""
+    assert p.drop_invented_text("二\n二\n\nMalla Tris 30x30(5x5)", page) == "Malla Tris 30x30(5x5)"
+    assert p.drop_invented_text("<table><tr><td>性别</td><td>年龄</td></tr></table>", page) == ""
+    assert p.drop_invented_text("[图像中为一个菱形] Rodapie", page) == "Rodapie"
+    assert p.drop_invented_text("Επιφάνεια ματ", page) == "Επιφάνεια ματ"
+    assert p.drop_invented_text("瓷砖 60x60", "瓷砖 规格") == "瓷砖 60x60"

@@ -103,3 +103,11 @@ def test_room_shot_and_frame_markers_are_not_variants():
     urls = ["https://x.gr/u/moonlight-60x60-amb.1-scaled.jpg", "https://x.gr/u/moonlight-beige-30x60-f10.jpg",
             "https://x.gr/u/moonlight-beige-60x120-2-copy-scaled.jpg", "https://x.gr/u/moonlight-beige-60x120-amb-300dpi-retouch.jpg"]
     assert sr.site_variant_names(urls, "Moonlight") == ["beige"]
+
+
+def test_a_series_named_like_a_colour_owns_only_the_pages_it_heads():
+    pages = {485: "Derry\nRed Body\nBlanco 33.3x55", 455: "Blanco\nWhite Body\nRlv Blanco 30x90", 489: "Hermes\nBlanco 31.6x60"}
+    products = [{"name": "Blanco", "metadata": {"color": ["blanco"]}}, {"name": "Derry", "metadata": {"color": ["Blanco", "Perla"]}}]
+    colours = sr.colours_of_others(products, "Blanco")
+    assert set(sr.own_pages(pages, "Blanco", ["Blanco", "Derry", "Hermes"], [], colours)) == {455}
+    assert "derry" not in sr.colours_of_others(products, "Derry")
