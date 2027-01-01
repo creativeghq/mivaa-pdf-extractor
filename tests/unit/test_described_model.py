@@ -2,8 +2,15 @@
 
 import asyncio
 import base64
+import importlib.util
+import sys
+from pathlib import Path
 
-from app.services.generation import described_model as dm
+_SRC = Path(__file__).resolve().parents[2] / "app/services/generation/described_model.py"
+_spec = importlib.util.spec_from_file_location("described_model_under_test", _SRC)
+dm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = dm
+_spec.loader.exec_module(dm)
 
 SIZE = {"width": 800.0, "depth": 300.0, "height": 2000.0}
 CLEAN = {"right_object": True, "missing_parts": [], "wrong_colour_or_material": [], "visible_faults": [], "show_to_customer": True, "fixes": []}
