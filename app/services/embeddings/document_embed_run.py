@@ -133,6 +133,32 @@ async def embed_document(document_id: str, workspace_id: str, job_id: Optional[s
     return out
 
 
+async def hand_over_to_website(db: Any, document_id: str) -> str:
+    """Approved series go to the website's New Arrivals agent. Stays queued for its next run if it cannot start now."""
+    from datetime import datetime, timezone
+
+    import httpx
+
+    if not await asyncio.to_thread(lambda: db.table("product_tables").select("id, products!inner(source_document_id)")
+                                   .eq("products.source_document_id", document_id).neq("extractor", "paddleocr-vl").limit(1).execute().data):
+        return "no range to hand over"
+    meta = (await asyncio.to_thread(lambda: db.table("documents").select("metadata").eq("id", document_id).single().execute())).data.get("metadata") or {}
+    await asyncio.to_thread(lambda: db.table("documents").update(
+        {"metadata": {**meta, "website_handover_at": datetime.now(timezone.utc).isoformat()}}).eq("id", document_id).execute())
+    agent = await asyncio.to_thread(lambda: db.table("background_agents").select("id").eq("agent_type", "website-arrivals").limit(1).execute().data)
+    if not agent:
+        return "queued: no website agent"
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            r = await client.post(
+                f"{os.environ['SUPABASE_URL']}/functions/v1/background-agent-runner",
+                headers={"Authorization": f"Bearer {os.environ['SUPABASE_SERVICE_ROLE_KEY']}"}, json={
+                "agent_id": agent[0]["id"], "triggered_by": "ingestion_approved", "input_data": {"document_id": document_id}})
+        return "started" if r.status_code < 300 else f"queued: {r.text[:200]}"
+    except Exception as e:
+        return f"queued: {type(e).__name__}: {str(e)[:160]}"
+
+
 async def run_embed_step(document_id: str, workspace_id: str, job_id: Optional[str] = None,
                          user_id: Optional[str] = None) -> Dict[str, Any]:
     """Embed, record the outcome as a correction, settle the ready_to_embed decision, then audit post-embed."""
@@ -162,4 +188,6 @@ async def run_embed_step(document_id: str, workspace_id: str, job_id: Optional[s
     }).eq("document_id", document_id).eq("code", "ready_to_embed").is_("acknowledged_at", "null").execute())
     result["audit"] = await run_ingestion_audit(document_id, get_supabase_client(), get_settings(), job_id=job_id,
                                                 phase="post_embed", trigger="pipeline")
+    if not failed:
+        result["website"] = await hand_over_to_website(db, document_id)
     return result
