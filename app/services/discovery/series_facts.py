@@ -313,6 +313,39 @@ def table_cell_problems(table: Dict[str, Any]) -> List[str]:
     return bad
 
 
+BOX_AREA_TOLERANCE = 0.08
+HEXAGON_FILL = 0.75
+MODULE_MIX = re.compile(r"\bmodul(?:a|ar|o)\b", re.I)
+
+
+def box_area_problems(table: Dict[str, Any]) -> List[str]:
+    """Rows whose m2 per box do not follow from the pieces and the size: a misprint, or a cell read from the wrong row."""
+    data = table.get("table_data") or {}
+    headers = [re.sub(r"\s*(?:/|\bper\b)\s*", " per ", str(h).strip().lower()) for h in data.get("headers") or []]
+    size = next((i for i, h in enumerate(headers) if re.sub(r"\s*\(cm\)$", "", h) in FORMAT_HEADERS), None)
+    if size is None or "pieces per box" not in headers or "m2 per box" not in headers:
+        return []
+    pieces_at, area_at = headers.index("pieces per box"), headers.index("m2 per box")
+
+    def number(cell: Any) -> Optional[float]:
+        text = str(cell if cell is not None else "").strip().replace(",", ".")
+        return float(text) if re.fullmatch(r"\d+(?:\.\d+)?", text) else None
+
+    bad: List[str] = []
+    for row in data.get("rows") or []:
+        if len(row or []) != len(headers) or any(MODULE_MIX.search(str(c)) for c in row):
+            continue
+        measured = MM_SIZE.match(str(row[size] or ""))
+        pieces, area = number(row[pieces_at]), number(row[area_at])
+        if not measured or measured.group(3) or not pieces or not area:
+            continue
+        width, length = (float(v.replace(",", ".")) for v in measured.group(1, 2))
+        full = pieces * width * length / 10000
+        if all(abs(full * fill - area) > BOX_AREA_TOLERANCE * area for fill in (1, HEXAGON_FILL)):
+            bad.append(f"{row[size]}: {row[pieces_at]} pieces is {full:.2f} m2, not {row[area_at]}")
+    return bad
+
+
 def _all(query_for, page: int = 1000) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     while True:

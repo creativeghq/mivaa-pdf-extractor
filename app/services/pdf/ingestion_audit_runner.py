@@ -307,7 +307,7 @@ def build_audit(document: Dict[str, Any], collected: Dict[str, Any], pdf_bytes: 
             "name": p["name"],
             "fact_problems": sf.fact_problems(p, tables_of.get(p["id"], [])),
             "has_packing": any(sf.is_packing_table(t) for t in tables_of.get(p["id"], [])),
-            "bad_table_rows": [f"{p['name']}: {row}" for t in tables_of.get(p["id"], []) for row in sf.table_cell_problems(t)],
+            "bad_table_rows": [f"{p['name']}: {row}" for t in tables_of.get(p["id"], []) for row in sf.table_cell_problems(t) + sf.box_area_problems(t)],
             "description": p.get("description"),
             "attributes": p.get("attributes"),
             "n_tables": per_product_tables.get(p["id"], 0),

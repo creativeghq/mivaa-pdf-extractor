@@ -436,6 +436,39 @@ def anchored_start_ranges(
     return out
 
 
+OPENING_PHOTO_MAX_LETTERS = 25
+OPENING_PHOTO_MIN_SERIES = 2
+
+
+def opening_photo_pages(
+    page_ranges: List[List[int]],
+    page_sides: Dict[int, str],
+    page_texts: Dict[int, str],
+) -> Dict[int, List[int]]:
+    """Ranges that gain the wordless left half of the spread whose right half carries their title.
+
+    That half is the series' own opening photo; a range ending before the next title hands it to
+    the series before. Needs the same layout on several series, so one odd sheet moves nothing.
+    """
+    def wordless(page: int) -> bool:
+        return sum(c.isalpha() for c in page_texts.get(page) or "") <= OPENING_PHOTO_MAX_LETTERS
+
+    openings: Dict[int, int] = {}
+    for i, r in enumerate(page_ranges):
+        first = min(r) if r else 0
+        if first > 1 and page_sides.get(first) == "right" and page_sides.get(first - 1) == "left" and wordless(first - 1):
+            openings[i] = first - 1
+    if len(openings) < OPENING_PHOTO_MIN_SERIES:
+        return {}
+    photos = set(openings.values())
+    out: Dict[int, List[int]] = {}
+    for i, r in enumerate(page_ranges):
+        pages = sorted((set(r or []) - photos) | ({openings[i]} if i in openings else set()))
+        if pages and pages != sorted(r or []):
+            out[i] = pages
+    return out
+
+
 class ProductDiscoveryService:
     """
     Analyzes PDF to discover products BEFORE processing.
@@ -1632,6 +1665,19 @@ class ProductDiscoveryService:
                 catalog.products, pages_content, pdf_page_count, all_product_names, toc_pages,
                 catalog.content_classification,
             )
+
+            # ✅ STEP 1c: a wordless left half-sheet facing a title belongs to that title
+            sides = {
+                int(page): str(where[1]) for page, where in (catalog.physical_to_pdf_map or {}).items()
+            }
+            for idx, pages in opening_photo_pages(
+                [p.page_range for p in catalog.products], sides, pages_content,
+            ).items():
+                self.logger.info(
+                    f"   ✅ {catalog.products[idx].name}: page_range {catalog.products[idx].page_range} "
+                    f"-> {pages} (opening photo belongs to the title it faces)"
+                )
+                catalog.products[idx].page_range = pages
 
             # Phase 2 page trimming REMOVED - user wants ALL information kept and attached to products
             # The conservative page range calculation (end_page = next_start - 1) ensures

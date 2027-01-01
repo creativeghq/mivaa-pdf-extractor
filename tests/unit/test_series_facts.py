@@ -167,3 +167,11 @@ def test_the_index_fills_a_gap_and_overrules_nothing():
     assert sf.settle_product(bare, [], (), ["30x90"])["metadata"]["available_formats"] == ["30x90"]
     held = {"name": "A", "description": "x", "attributes": {}, "metadata": {"available_formats": ["60x60"]}}
     assert sf.settle_product(held, [], (), ["30x90"])["metadata"]["available_formats"] == ["60x60"]
+
+
+def test_a_box_area_that_does_not_follow_from_its_pieces_is_caught():
+    headers = ["Colour", "Size (cm)", "Pieces per box", "m2 per box"]
+    rows = [["White", "30x60", 10, 1.08], ["White", "30x60", 10, 1.8], ["White", "90x90", 2, 0.81],
+            ["Hexagon", "23x27", "16", "0,75"], ["White", "60x120", None, 1.44], ["MODULA", "50x50", "8", "1,00"]]
+    bad = sf.box_area_problems({"table_data": {"headers": headers, "rows": rows}})
+    assert [b.split(":")[0] for b in bad] == ["30x60", "90x90"]

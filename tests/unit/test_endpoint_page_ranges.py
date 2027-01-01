@@ -59,3 +59,27 @@ def test_the_expansion_runs_before_start_pages_are_calculated():
     expand = [c.lineno for c in ast.walk(method) if isinstance(c, ast.Call) and getattr(c.func, "id", "") == "expand_endpoint_page_ranges"]
     calc = [c.lineno for c in ast.walk(method) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "_calculate_page_ranges_from_start_pages"]
     assert expand and calc and max(expand) < min(calc)
+
+
+def _openings():
+    tree = ast.parse(_SRC.read_text(encoding="utf-8"))
+    wanted = [n for n in tree.body if getattr(n, "name", "") == "opening_photo_pages"
+              or (isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "").startswith("OPENING_PHOTO_"))]
+    scope: Dict[str, Any] = {"List": List, "Dict": Dict}
+    exec(compile(ast.Module(body=wanted, type_ignores=[]), str(_SRC), "exec"), scope)
+    return scope["opening_photo_pages"]
+
+
+SIDES = {p: "left" if p % 2 else "right" for p in range(1, 13)}
+TITLED = {p: "calma white 60x120 porcelain tech info" for p in range(1, 13)}
+
+
+def test_an_opening_photo_goes_to_the_title_it_faces_not_to_the_series_before():
+    texts = {**TITLED, 1: "", 5: "5"}
+    assert _openings()([[2, 3, 4, 5], [6, 7, 8]], SIDES, texts) == {0: [1, 2, 3, 4], 1: [5, 6, 7, 8]}
+
+
+def test_a_left_page_with_words_or_a_lone_photo_sheet_moves_nothing():
+    assert _openings()([[2, 3, 4, 5], [6, 7, 8]], SIDES, TITLED) == {}
+    assert _openings()([[1, 2, 3, 4, 5], [6, 7, 8]], SIDES, {**TITLED, 5: ""}) == {}
+    assert _openings()([[2, 3], [4, 5]], {p: "single" for p in SIDES}, {}) == {}
