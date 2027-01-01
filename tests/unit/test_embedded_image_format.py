@@ -28,3 +28,13 @@ def test_media_type_is_read_from_the_bytes():
     assert sniff(bytes([0xFF, 0xD8, 0xFF, 0xE0]) + b"....") == "image/jpeg"
     assert sniff(b"GIF89a....") == "image/gif"
     assert sniff(b"RIFF" + bytes(4) + b"WEBPVP8 ") == "image/webp"
+
+
+def test_a_print_colour_jpeg_is_stored_in_screen_colours():
+    import io
+
+    from PIL import Image
+    printed = io.BytesIO()
+    Image.new("CMYK", (16, 16), (50, 60, 90, 10)).save(printed, "JPEG")
+    data, ext = to_readable_image(printed.getvalue(), "jpeg", _must_not_decode, components=4)
+    assert ext == "jpeg" and Image.open(io.BytesIO(data)).mode == "RGB"

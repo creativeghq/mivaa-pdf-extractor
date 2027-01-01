@@ -812,7 +812,8 @@ class PDFProcessor:
                             image_bytes = base_image["image"]
                             image_ext = base_image["ext"]
                             image_bytes, image_ext = to_readable_image(
-                                image_bytes, image_ext, lambda: _embedded_image_as_png(doc, xref)
+                                image_bytes, image_ext, lambda: _embedded_image_as_png(doc, xref),
+                                components=base_image.get("colorspace", 3),
                             )
                             img_width = base_image.get('width', 0)
                             img_height = base_image.get('height', 0)

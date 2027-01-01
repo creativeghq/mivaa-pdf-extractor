@@ -2,11 +2,23 @@ READABLE_EXTS = frozenset({"png", "jpg", "jpeg", "webp", "gif"})
 _PNG_SIGNATURE = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
 
 
-def to_readable_image(image_bytes, image_ext, decode_to_png):
+def screen_colour_jpeg(image_bytes):
+    """A print-colour (CMYK) JPEG in screen colours, as the page itself renders it.
+
+    Browsers and PIL convert CMYK without a profile, which turns beige and grey tiles green.
+    """
+    import pymupdf
+
+    return pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(image_bytes)).tobytes("jpeg", jpg_quality=92)
+
+
+def to_readable_image(image_bytes, image_ext, decode_to_png, components=3):
     """Re-encode an embedded image Claude cannot open (JPEG 2000, JBIG2, ...) as PNG.
 
     `decode_to_png` is only called for those formats and returns PNG bytes.
     """
+    if image_ext.lower() in ("jpg", "jpeg") and components == 4:
+        return screen_colour_jpeg(image_bytes), image_ext
     if image_ext.lower() in READABLE_EXTS:
         return image_bytes, image_ext
     return decode_to_png(), "png"
