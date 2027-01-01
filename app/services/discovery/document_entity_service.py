@@ -137,7 +137,13 @@ class DocumentEntityService:
                     "updated_at": datetime.now().isoformat()
                 }
                 
-                # Insert into database
+                # A restarted job finds the same entities again.
+                stored = (self.supabase.client.table("document_entities").select("id").eq("source_document_id", source_document_id)
+                          .eq("entity_type", entity.entity_type).eq("name", entity.name).limit(1).execute().data)
+                if stored:
+                    entity_ids.append(stored[0]["id"])
+                    continue
+
                 result = self.supabase.client.table("document_entities").insert(entity_data).execute()
                 
                 if result.data and len(result.data) > 0:
