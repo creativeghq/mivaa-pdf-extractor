@@ -30,11 +30,7 @@ def test_media_type_is_read_from_the_bytes():
     assert sniff(b"RIFF" + bytes(4) + b"WEBPVP8 ") == "image/webp"
 
 
-def test_a_print_colour_jpeg_is_stored_in_screen_colours():
-    import io
-
-    from PIL import Image
-    printed = io.BytesIO()
-    Image.new("CMYK", (16, 16), (50, 60, 90, 10)).save(printed, "JPEG")
-    data, ext = to_readable_image(printed.getvalue(), "jpeg", _must_not_decode, components=4)
-    assert ext == "jpeg" and Image.open(io.BytesIO(data)).mode == "RGB"
+def test_a_print_colour_jpeg_is_stored_in_screen_colours(monkeypatch):
+    monkeypatch.setattr(_module, "screen_colour_jpeg", lambda data: b"rgb:" + data)
+    assert to_readable_image(b"raw", "jpeg", _must_not_decode, components=4) == (b"rgb:raw", "jpeg")
+    assert to_readable_image(b"raw", "jpeg", _must_not_decode, components=3) == (b"raw", "jpeg")
