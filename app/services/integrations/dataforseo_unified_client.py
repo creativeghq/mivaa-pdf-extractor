@@ -627,9 +627,20 @@ class DataForSEOUnifiedClient:
 
     async def serp_google_maps(
         self, *, keyword: str, country_code: Optional[str] = None, language_code: str = "en",
+        location_coordinate: Optional[str] = None, depth: Optional[int] = None,
         attribution: Optional[CostAttribution] = None,
     ) -> DataForSEOResult:
-        body = [{"keyword": keyword, "location_code": country_to_location(country_code), "language_code": language_code}]
+        """`location_coordinate` ("lat,lng,14z") searches from one point on the map instead of the country."""
+        task: Dict[str, Any] = {"keyword": keyword, "language_code": language_code}
+        if location_coordinate:
+            if not re.fullmatch(r"-?\d{1,2}(\.\d{1,7})?,-?\d{1,3}(\.\d{1,7})?,\d{1,2}z", location_coordinate):
+                return DataForSEOResult(ok=False, error="location_coordinate must look like 37.97,23.72,14z", status_code=400)
+            task["location_coordinate"] = location_coordinate
+        else:
+            task["location_code"] = country_to_location(country_code)
+        if depth:
+            task["depth"] = max(1, min(int(depth), 100))
+        body = [task]
         return await self._call("/serp/google/maps/live/advanced", body,
                                 attribution=attribution, log_kind="serp",
                                 operation=f"serp.google.maps:{keyword}")

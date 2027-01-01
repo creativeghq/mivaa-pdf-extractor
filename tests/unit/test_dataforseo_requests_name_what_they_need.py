@@ -59,3 +59,12 @@ def test_domain_categories_carry_names():
 def test_ai_answer_path_exists():
     _, sent = _call("serp_google_ai_summary", keyword="tiles")
     assert sent[0][0] == "/serp/google/ai_mode/live/advanced"
+
+
+def test_maps_search_from_a_point_replaces_the_country():
+    _, sent = _call("serp_google_maps", keyword="tiles", location_coordinate="37.97,23.72,14z", depth=20)
+    assert sent[0][1] == [{"keyword": "tiles", "language_code": "en", "location_coordinate": "37.97,23.72,14z", "depth": 20}]
+    _, sent = _call("serp_google_maps", keyword="tiles", country_code="GR")
+    assert sent[0][1][0]["location_code"] and "depth" not in sent[0][1][0]
+    res, sent = _call("serp_google_maps", keyword="tiles", location_coordinate="Athens")
+    assert not res.ok and sent == []
