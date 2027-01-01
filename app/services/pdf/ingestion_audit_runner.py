@@ -310,6 +310,7 @@ def build_audit(document: Dict[str, Any], collected: Dict[str, Any], pdf_bytes: 
             "bad_table_rows": [f"{p['name']}: {row}" for t in tables_of.get(p["id"], []) for row in sf.table_cell_problems(t) + sf.box_area_problems(t)],
             "description": p.get("description"),
             "attributes": p.get("attributes"),
+            "metadata": {"colour_options": (p.get("metadata") or {}).get("colour_options")},
             "n_tables": per_product_tables.get(p["id"], 0),
             "n_chunks": per_product_chunks.get(p["id"], 0),
             "has_embedding": p["id"] in collected["embedded"],
