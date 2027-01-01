@@ -280,3 +280,11 @@ curl -X POST https://<workspace>--slig-sligservice-web.modal.run/infer \
 modal app logs slig
 modal app stop slig
 ```
+
+## bob-build: 3D pieces from a script
+
+`bob_build.py` runs [Bob](https://github.com/Bndrwe/bob) (MIT, one pinned binary checked by SHA-256) on CPU. MIVAA sends a script
+(`POST /build`, same bearer as SLIG) and gets back the GLB, its measurements and four pictures of the exported file. The function that
+runs the script has no network and no secret. Wood is laid again after the build: 1 m per repeat, grain along the longest side of each
+board. The two wood pictures are CC0 from Poly Haven (oak_veneer_01, walnut_veneer, the second one darkened). Used by
+`app/services/generation/described_model.py`; the prompts are the `described_model` rows in the `prompts` table.

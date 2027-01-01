@@ -520,6 +520,12 @@ class Settings(BaseSettings):
         description="Delay between SLIG retry attempts (seconds)"
     )
 
+    bob_modal_url: str = Field(
+        default="https://basilakis--bob-build-web.modal.run",
+        env="BOB_MODAL_URL",
+        description="Modal endpoint that builds a 3D piece from a script (modal_app/bob_build.py). Shares the SLIG bearer."
+    )
+
     # ============================================================================
     # PaddleOCR-VL — STRUCTURAL-PASS BACKBONE (layout + OCR + figure boxes)
     # ============================================================================

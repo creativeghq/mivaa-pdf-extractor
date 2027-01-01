@@ -8,23 +8,27 @@ model and writes the result back onto that row.
 """
 
 import asyncio
+import base64
+import hashlib
 import io
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import partial
 from typing import Any, Dict, Literal, Optional
 from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.config.ai_pricing import AIPricingConfig
 from app.dependencies import require_trusted_service
 from app.modules._core.cost_logger import CostAttribution, log_external_call
 from app.services.core.supabase_client import get_supabase_client
-from app.services.generation import glb_post
+from app.services.generation import described_model, glb_post
 from app.services.integrations.platform_secret_resolver import require_secret
 
 logger = logging.getLogger(__name__)
@@ -375,6 +379,91 @@ async def generate(body: GenerateBody, _caller: Optional[Dict[str, Any]] = Depen
     if not body.out_path.endswith(".glb"):
         raise HTTPException(status_code=400, detail="out_path must be a .glb")
     task = asyncio.create_task(_run(body))
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return {"accepted": True}
+
+
+class DescribedBody(BaseModel):
+    row_id: str
+    description: str = Field(min_length=3, max_length=600)
+    kind: str
+    size_mm: Dict[Literal["width", "depth", "height"], float]
+    colour_hex: Optional[str] = None
+    out_path: str
+    model_finish: Optional[str] = None
+    previous_path: Optional[str] = None
+    refund: Optional[Dict[str, Any]] = None
+
+
+def _offer_to_library(made: "described_model.Made", kind: str, size_mm: Dict[str, float]) -> None:
+    """A generic piece waits, switched off, for the operator to let every workspace use it."""
+    sb = get_supabase_client().client
+    piece = str(uuid.uuid4())
+    prefix = f"scene-library/index/generated/{piece}/"
+    store = sb.storage.from_(BUCKET)
+    store.upload(f"{prefix}model.glb", made.glb, {"content-type": "model/gltf-binary"})
+    store.upload(f"{prefix}preview.jpg", base64.b64decode(made.views["front_right"]), {"content-type": "image/jpeg"})
+    url = store.get_public_url(f"{prefix}model.glb").split("?")[0]
+    sb.table("scene_library_models").insert({
+        "id": piece, "source": "generated", "source_id": piece, "revision": hashlib.sha1(made.glb, usedforsecurity=False).hexdigest(), "kinds": [kind],
+        "label": made.label or kind.replace("_", " ").title(), "main_hex": made.main_hex,
+        "width_mm": round(size_mm["width"]), "depth_mm": round(size_mm["depth"]), "height_mm": round(size_mm["height"]),
+        "true_size": True, "turn_deg": 0, "triangles": made.measured["triangles"], "model_url": url, "source_url": url,
+        "preview_url": store.get_public_url(f"{prefix}preview.jpg").split("?")[0], "storage_prefix": prefix,
+        "license": "Made-Here", "authors": ["Made from a description"], "is_active": False,
+    }).execute()
+
+
+async def _run_described(body: DescribedBody) -> None:
+    from app.services.utilities.prompt_registry import load_prompt
+
+    started = time.time()
+    workspace_id = (body.refund or {}).get("workspace_id")
+    now = lambda: datetime.now(timezone.utc).isoformat()  # noqa: E731
+    try:
+        made = await described_model.make(
+            body.description, body.size_mm, body.colour_hex,
+            writer_prompt=await load_prompt("generation", "described_model", subcategory="write"),
+            judge_prompt=await load_prompt("generation", "described_model", subcategory="judge"),
+            ask=partial(described_model.ask_claude, workspace_id), build=described_model.build_piece,
+        )
+        if made.status != "made" or not made.glb:
+            raise ModelRefused(made.reason or "The piece did not pass its check.")
+        store = get_supabase_client().client.storage.from_(BUCKET)
+        await asyncio.to_thread(store.upload, body.out_path, made.glb, {"content-type": "model/gltf-binary", "upsert": "true"})
+        quality = {
+            "bytes": len(made.glb), "wall_s": round(time.time() - started, 1), "made_from": "description", "description": body.description,
+            "triangles": made.measured["triangles"], "tries": made.tries,
+        }
+        _mark("scene_object", body.row_id, {
+            "model_status": "ready", "model_storage_path": body.out_path, "model_error": None,
+            "model_finish": body.model_finish, "model_updated_at": now(), "model_quality": quality,
+        })
+        logger.info("described model %s ready after %d tries", body.row_id, len(made.tries))
+    except Exception as e:  # noqa: BLE001
+        logger.warning("described model %s failed: %r", body.row_id, e)
+        msg = str(e)[:500]
+        _refund(body.refund, msg, "scene_object", body.row_id)
+        _mark("scene_object", body.row_id, {
+            "model_status": "ready" if body.previous_path else "failed", "model_error": msg, "model_updated_at": now(),
+            **({"model_storage_path": body.previous_path} if body.previous_path else {}),
+        })
+        return
+    if made.generic and body.kind not in ("other", "appliance"):
+        try:
+            await asyncio.to_thread(_offer_to_library, made, body.kind, body.size_mm)
+        except Exception as e:  # noqa: BLE001
+            logger.error("described model %s was not offered to the library: %r", body.row_id, e)
+
+
+@router.post("/described", status_code=202)
+async def described(body: DescribedBody, _caller: Optional[Dict[str, Any]] = Depends(require_trusted_service)):
+    if not body.out_path.endswith(".glb") or not _safe_path(body.out_path) or not _safe_path(body.previous_path):
+        raise HTTPException(status_code=400, detail="bad path")
+    if set(body.size_mm) != {"width", "depth", "height"} or not all(10 < v <= 20_000 for v in body.size_mm.values()):
+        raise HTTPException(status_code=400, detail="size_mm needs width, depth and height")
+    task = asyncio.create_task(_run_described(body))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return {"accepted": True}
