@@ -295,6 +295,15 @@ def test_a_variant_the_maker_photographed_and_the_series_own_pages_outside_its_r
     assert metrics["products_missing_site_variants"] == 1 and metrics["products_with_own_pages_outside_range"] == 1
 
 
+def test_a_colour_with_its_printed_swatch_is_the_series_own_even_when_it_names_another_series():
+    findings, metrics = [], {}
+    option = {"name": "Antique Warm", "hex_source": "printed swatch beside the colour name, page 25"}
+    products = [{"name": "Essence", "attributes": {"color": ["antique warm"]}, "metadata": {"colour_options": [option]}},
+                {"name": "Antique", "attributes": {}}, {"name": "Sicilia", "attributes": {"color": ["antique warm"]}}]
+    ia.product_content_findings(products, findings, metrics)
+    assert [f.examples for f in findings] == [[{"product": "Sicilia", "names": ["antique"]}]]
+
+
 def test_a_series_name_that_is_the_products_own_colour_is_not_a_leak():
     findings, metrics = [], {}
     products = [{"name": "Titan", "attributes": {"color": ["greige", "oxido"]}}, {"name": "Oxido", "attributes": {}},

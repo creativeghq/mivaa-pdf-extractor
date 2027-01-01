@@ -301,6 +301,10 @@ def product_content_findings(products: Sequence[Dict[str, Any]], findings: List[
         own = _fold(p.get("name") or "")
         a = p.get("attributes") or {}
         attrs = _fold(json.dumps(a, ensure_ascii=False))
+        # A colour printed beside its swatch is the series' own, whatever other series its words name ("Antique Warm").
+        for option in (p.get("metadata") or {}).get("colour_options") or []:
+            if isinstance(option, dict) and str(option.get("hex_source") or "").startswith("printed swatch"):
+                attrs = attrs.replace(f'"{_fold(option.get("name") or "")}"', '""')
         # A series name that is also this product's own colour, decor or place of use ("Oxido", "Outdoor") is not a leak.
         own_words = {_fold(v) for k in ("color", "finish", "decorative_variant", "room", "application")
                      for v in (a.get(k) if isinstance(a.get(k), list) else [a.get(k)]) if isinstance(v, str)}
