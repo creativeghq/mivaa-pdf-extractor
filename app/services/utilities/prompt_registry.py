@@ -351,6 +351,7 @@ REQUIRED_PROMPTS: Tuple[Tuple[str, str, Optional[str]], ...] = (
     ("extraction", "product_spec_vision", "image_analysis"),
     ("extraction", "rag_vision_analysis", "image_analysis"),
     ("generation", "product_description", None),
+    ("generation", "described_model", None),
     ("search", "query_parser_system", None),
     ("tool", "price_monitor_facets", None),
     ("tool", "price_monitor_match", None),
