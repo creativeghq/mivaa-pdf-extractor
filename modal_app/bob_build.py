@@ -184,12 +184,12 @@ def _view(lines: str, work: str) -> str:
     return "view.pipe"
 
 
-@app.function(image=image, cpu=4, memory=2048, timeout=240, block_network=True, max_containers=10)
+@app.function(image=image, cpu=4, memory=2048, timeout=240, block_network=True, max_containers=10, scaledown_window=2)
 def build(script: str) -> dict:
     return run_bob(script)
 
 
-@app.function(image=image, cpu=0.25, memory=512, timeout=300, max_containers=2, secrets=[modal.Secret.from_name("paddleocr-api-key")])
+@app.function(image=image, cpu=0.25, memory=512, timeout=300, max_containers=2, scaledown_window=5, secrets=[modal.Secret.from_name("paddleocr-api-key")])
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():

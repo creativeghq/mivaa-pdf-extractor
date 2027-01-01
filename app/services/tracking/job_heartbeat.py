@@ -5,13 +5,10 @@ import logging
 import os
 import subprocess
 import threading
-import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
-
-MODEL_KEEPALIVE_SECONDS = 60
 
 
 class JobHeartbeat:
@@ -46,33 +43,6 @@ class JobHeartbeat:
             # short outage just looks like one missed heartbeat.
             logger.debug(f"heartbeat write failed for {self.job_id}: {e}")
 
-    def _keep_models_warm(self) -> None:
-        """Ping PaddleOCR so its container outlives a quiet stretch of the job.
-
-        Only PaddleOCR: its cold start can wedge for the whole warm-up deadline. SLIG cold-starts
-        in ~20s, and pinging it held a paid GPU through every non-embedding stage of every job.
-        """
-        try:
-            import requests
-            from app.config import get_settings
-            cfg = get_settings()
-            apps = (
-                (cfg.paddleocr_enabled, cfg.paddleocr_modal_url, cfg.paddleocr_modal_api_key),
-            )
-            for enabled, url, key in apps:
-                if not enabled or not url:
-                    continue
-                try:
-                    requests.get(
-                        url.rstrip("/") + "/health",
-                        headers={"Authorization": f"Bearer {key}"} if key else {},
-                        timeout=15,
-                    )
-                except Exception as e:  # noqa: BLE001 - one app's missed ping must not skip the other
-                    logger.debug(f"model keep-alive ping failed for {self.job_id}: {e}")
-        except Exception as e:  # noqa: BLE001 - a missed ping must never touch the job
-            logger.debug(f"model keep-alive skipped for {self.job_id}: {e}")
-
     def _thread_loop(self) -> None:
         """Threaded heartbeat loop. Runs independently of the asyncio event loop.
 
@@ -84,7 +54,6 @@ class JobHeartbeat:
         """
         # Write one immediately so dashboards show "started" instantly.
         self._write_once()
-        last_ping = 0.0
         while not self._stop_event.is_set():
             # Event.wait returns True if set, False if timeout — we use it
             # as a non-busy sleep that can be interrupted by stop().
@@ -98,9 +67,6 @@ class JobHeartbeat:
                 self._stop_event.set()
                 break
             self._write_once()
-            if time.monotonic() - last_ping >= MODEL_KEEPALIVE_SECONDS:
-                last_ping = time.monotonic()
-                self._keep_models_warm()
         # Final heartbeat so the cron sees a fresh timestamp on natural completion.
         # Skipped if we exited due to terminal-status detection (already final).
         if not self._is_job_terminal():

@@ -158,7 +158,7 @@ All are read in `paddleocr_vl.py`:
 |---|---|---|
 | `PADDLEOCR_GPU` | `A10G` | GPU type (`A10G` 24 GB fits the 0.9B VLM ~2-4 GB + the small detector; `L4`/`T4` also fit) |
 | `PADDLEOCR_CUDA_TAG` | `12.6.3-devel-ubuntu22.04` | CUDA base image (matches the cu126 paddle wheel) |
-| `PADDLEOCR_SCALEDOWN_WINDOW` | `120` | Idle seconds before the GPU container drains to $0 |
+| `PADDLEOCR_SCALEDOWN_WINDOW` | `180` | Idle seconds before the GPU container drains to $0. Nothing may ping it: a once-a-minute ping held one GPU for 2h40 after the last page of a job (2027-01-01) |
 | `PADDLEOCR_MIN_CONTAINERS` | `0` | `1` = keep one replica always warm (no cold starts, costs ~1 GPU/h) |
 | `PADDLEOCR_MAX_CONTAINERS` | `8` | Burst ceiling |
 | `PADDLEOCR_MAX_CONCURRENT` | `2` | Max in-flight requests per container. Keep it **LOW**: a container runs inferences serially (one VLM), and Modal only spreads load to a new container once in-flight hits this number — so a high value queues N parses onto one GPU instead of fanning them out. `2` rather than `1` leaves a slot so a `/health` probe never waits behind a full parse |
