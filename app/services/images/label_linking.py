@@ -188,6 +188,12 @@ class LabelContext:
     furniture: Set[Tuple[str, ...]]
     pages_of: Dict[str, Set[int]] = field(default_factory=dict)
     siblings: Dict[str, List[str]] = field(default_factory=dict)
+    colours: Set[str] = field(default_factory=set)
+
+    def series_for(self, page: int) -> Dict[str, Tuple[str, ...]]:
+        """The series names that can label an image on this page. "Blanco" is a colour everywhere but on its own pages."""
+        return {n: t for n, t in self.series.items()
+                if n not in self.colours or page in self.pages_of.get(self.product_of.get(n, ""), set())}
 
     def product_for(self, name: Optional[str], page: int) -> Optional[str]:
         """The product a printed series name means on this page; shared by several, the one whose own pages hold it."""
@@ -259,8 +265,10 @@ async def label_context(supabase: Any, document_id: str, pdf_bytes: bytes) -> Op
         sizes = [(doc[i].rect.width, doc[i].rect.height) for i in range(doc.page_count)]
     finally:
         doc.close()
+    from app.services.discovery.series_reconcile import colours_of_others
+    colours = {n for n in series if n in {" ".join(tokens_of(c)) for c in colours_of_others(own, n)}}
     return LabelContext(db, images, links, series, product_of, layout, words, sizes, furniture_lines(words),
-                        pages_of, series_siblings(series, product_of, set(pages_of)))
+                        pages_of, series_siblings(series, product_of, set(pages_of)), colours)
 
 
 async def _decisions(supabase: Any, document_id: str, pdf_bytes: bytes) -> Tuple[Any, int, List[Dict[str, Any]]]:
@@ -268,7 +276,7 @@ async def _decisions(supabase: Any, document_id: str, pdf_bytes: bytes) -> Tuple
     ctx = await label_context(supabase, document_id, pdf_bytes)
     if ctx is None:
         return getattr(supabase, "client", supabase), 0, []
-    images, links, series = ctx.images, ctx.links, ctx.series
+    images, links = ctx.images, ctx.links
     by_page: Dict[int, Set[str]] = defaultdict(set)
     for i in images:
         by_page[i["page_number"]] |= links.get(i["id"], set())
@@ -285,7 +293,7 @@ async def _decisions(supabase: Any, document_id: str, pdf_bytes: bytes) -> Tuple
         half = ctx.lines_for(img["page_number"])
         if not half:
             continue
-        lines = half[2]
+        lines, series = half[2], ctx.series_for(img["page_number"])
         own_name = ctx.printed_as(next(iter(current))) if single else None
         own_names = {own_name, *(n for n, pid in ctx.product_of.items() if pid in current)} if single else set()
         # One link is settled (a product shot is often labelled elsewhere) unless its page prints only other series.

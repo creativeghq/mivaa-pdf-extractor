@@ -105,3 +105,11 @@ def test_a_word_that_is_another_documents_series_on_the_products_own_page_is_not
     assert ll.on_own_page(outdoor, own)
     assert not ll.on_own_page({**outdoor, "printed": ["stone"]}, own)
     assert not ll.on_own_page({**outdoor, "image": {"page_number": 20}}, own)
+
+
+def test_a_series_named_like_a_colour_labels_images_only_on_its_own_pages():
+    series = {"blanco": ("blanco",), "portland": ("portland",)}
+    ctx = ll.LabelContext(None, [], {}, series, {"blanco": "b", "portland": "p"}, None, [], [], set(),
+                          {"b": {455}, "p": {441}}, {}, {"blanco"})
+    assert set(ctx.series_for(441)) == {"portland"}
+    assert set(ctx.series_for(455)) == {"blanco", "portland"}
