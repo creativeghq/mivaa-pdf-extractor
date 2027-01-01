@@ -1,9 +1,23 @@
 """An approved document is handed to the website once it is embedded; a refusal leaves it queued."""
 
 import asyncio
+import importlib.util
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
-from app.services.embeddings import document_embed_run as run
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name, relative):
+    spec = importlib.util.spec_from_file_location(name, _ROOT / relative)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+run = _load("document_embed_run_under_test", "app/services/embeddings/document_embed_run.py")
 
 
 class Table:

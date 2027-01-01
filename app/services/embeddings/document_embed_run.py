@@ -137,8 +137,6 @@ async def hand_over_to_website(db: Any, document_id: str) -> str:
     """Approved series go to the website's New Arrivals agent. Stays queued for its next run if it cannot start now."""
     from datetime import datetime, timezone
 
-    import httpx
-
     if not await asyncio.to_thread(lambda: db.table("product_tables").select("id, products!inner(source_document_id)")
                                    .eq("products.source_document_id", document_id).neq("extractor", "paddleocr-vl").limit(1).execute().data):
         return "no range to hand over"
@@ -149,6 +147,8 @@ async def hand_over_to_website(db: Any, document_id: str) -> str:
     if not agent:
         return "queued: no website agent"
     try:
+        import httpx
+
         async with httpx.AsyncClient(timeout=60) as client:
             r = await client.post(
                 f"{os.environ['SUPABASE_URL']}/functions/v1/background-agent-runner",

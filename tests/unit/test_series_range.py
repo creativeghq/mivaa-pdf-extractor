@@ -1,6 +1,25 @@
 """A series' rows are kept only where its pages print them; Keros, Ceramica Euro and a dot grid are the cases."""
 
-from app.services.discovery import series_range as sr
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _load(name, relative):
+    spec = importlib.util.spec_from_file_location(name, _ROOT / relative)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+for _pkg in ("app", "app.services", "app.services.discovery"):
+    sys.modules.setdefault(_pkg, types.ModuleType(_pkg))
+sys.modules["app.services.discovery"].series_reconcile = _load("app.services.discovery.series_reconcile", "app/services/discovery/series_reconcile.py")
+sr = _load("series_range_under_test", "app/services/discovery/series_range.py")
 
 BONN = {34: "BONN\nBonn Gris\n60x120 cm · C2\n60x120 cm · Antislip · C3\nM176\nPeldaño Extrusionado Bonn Gris 33x120 cm · Antislip",
         92: "BRESCIA\nModula Brescia Taupe\nMODULA | 44x66 cm\nPeldaño Extrusionado\nPortobello Verde\n33x33 cm"}
