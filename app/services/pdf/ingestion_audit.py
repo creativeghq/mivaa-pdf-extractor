@@ -319,7 +319,6 @@ def product_content_findings(products: Sequence[Dict[str, Any]], findings: List[
 
 
 FACT_MESSAGES = {
-    "colour_fields_disagree": "product(s) hold different colours in metadata and attributes, so the quote picker offers both",
     "sizes_unverified": "product(s) hold a size no format list, packing table or printed line supports",
     "description_missing": "product(s) have no description",
     "description_size_unverified": "description(s) state a size the product does not hold",

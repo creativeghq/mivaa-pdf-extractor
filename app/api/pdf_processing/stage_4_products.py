@@ -2321,7 +2321,10 @@ def _merge_enriched_fields_into_metadata(
     fill_if_empty("grout_color_codes", chunk_candidates.get("grout_color_codes"), "chunk_regex", container="commercial")
 
     # Dimensions special-case: only fill if currently empty/missing/hallucinated
-    chunk_dims = chunk_candidates.get("dimensions")
+    # Pages name sizes of neighbouring series too: once the formats are settled, only those count.
+    settled_formats = new_metadata.get("available_formats") or []
+    chunk_dims = [d for d in chunk_candidates.get("dimensions") or []
+                  if not settled_formats or d.get("metric_cm") in settled_formats]
     if chunk_dims and _is_empty_value(new_metadata.get("dimensions")):
         new_metadata["dimensions"] = chunk_dims
         extraction_meta["dimensions"] = {"source": "chunk_regex", "confidence": 0.95}

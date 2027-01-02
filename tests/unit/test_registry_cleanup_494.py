@@ -322,6 +322,14 @@ def test_chunk_grout_lands_in_one_grout_color_codes_map(stage4):
     assert not [k for k in merged if k.startswith("grout_") and k != "grout_color_codes"]
 
 
+def test_page_text_adds_no_size_beyond_the_settled_formats(stage4):
+    cands = stage4._extract_fields_from_chunk_text("Tebas 30x90 cm, Agora 23x120 cm")
+    sizes = lambda meta: [d["metric_cm"] for d in stage4._merge_enriched_fields_into_metadata(meta, cands, {})[0].get("dimensions") or []]
+    assert sizes({"material_category": "tiles", "available_formats": ["30x90"]}) == ["30x90"]
+    assert sizes({"material_category": "tiles", "available_formats": ["60x60"]}) == []
+    assert sizes({"material_category": "tiles"}) == ["30x90", "23x120"]
+
+
 def test_a_tile_photo_never_names_the_body_or_the_use(stage4):
     seen = {"material_subtype": "wood veneer", "subcategory": "wood veneer", "application": ["facade"], "style": "rustic"}
     assert stage4._drop_photo_guesses(seen, "tiles") == {"style": "rustic"}

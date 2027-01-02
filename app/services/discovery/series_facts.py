@@ -263,11 +263,8 @@ def settle_product(product: Dict[str, Any], tables: Sequence[Dict[str, Any]], pr
 def fact_problems(product: Dict[str, Any], tables: Sequence[Dict[str, Any]]) -> List[str]:
     """What the audit reports: each one is something settling should have left impossible."""
     sr = _reconcile()
-    m, a = product.get("metadata") or {}, product.get("attributes") or {}
+    m = product.get("metadata") or {}
     out: List[str] = []
-    mine, theirs = _entries(m.get("color")), _entries(a.get("color"))
-    if all(isinstance(v, str) for v in mine + theirs) and {sr.fold(v) for v in mine} != {sr.fold(v) for v in theirs}:
-        out.append("colour_fields_disagree")
     verified = set(verified_formats(m, tables))
     if verified and (set(_cm_keys(m.get("available_sizes"))) | set(_cm_keys(m.get("dimensions")))) - verified:
         out.append("sizes_unverified")

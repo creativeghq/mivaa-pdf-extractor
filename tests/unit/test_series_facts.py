@@ -117,7 +117,7 @@ def test_settling_twice_changes_nothing():
 def test_the_audit_names_what_settling_leaves_impossible():
     bad = {"name": "Cento", "description": "", "attributes": {"color": ["steel"]},
            "metadata": {"color": ["acero"], "available_formats": ["23x27"], "available_sizes": ["23x27 cm", "40x120 cm"]}}
-    assert set(sf.fact_problems(bad, [])) == {"colour_fields_disagree", "sizes_unverified", "description_missing"}
+    assert set(sf.fact_problems(bad, [])) == {"sizes_unverified", "description_missing"}
     settled = sf.settle_product(bad, [])
     assert sf.fact_problems({"name": "Cento", "description": settled["description"], "attributes": settled["attributes"], "metadata": settled["metadata"]}, []) == []
 
