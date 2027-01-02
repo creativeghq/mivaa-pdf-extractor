@@ -483,9 +483,10 @@ class Settler:
 
     def stored_guides(self) -> List[Dict[str, Any]]:
         """The maker's own guides already uploaded here: named after it, and no product came from them."""
+        from app.utils.postgrest_filters import escape_like
         name = fold(self.maker["name"]).split(" ")[0]
         found = self.rows(self.db.table("documents").select("id, filename, metadata, storage_bucket, storage_object_path").eq("workspace_id", self.workspace_id)
-                          .ilike("filename", f"%{name}%.pdf").not_.is_("storage_object_path", "null").limit(50)) if len(name) > 3 else []
+                          .ilike("filename", f"%{escape_like(name)}%.pdf").not_.is_("storage_object_path", "null").limit(50)) if len(name) > 3 else []
         sources = {p["source_document_id"] for p in self.products}
         return [d for d in found if d["id"] not in sources and not ((d.get("metadata") or {}).get("maker_document") or {}).get("source_url")
                 and DOCUMENT_WORDS.search(spaced(d["filename"])) and not CATALOGUE_WORDS.search(spaced(d["filename"]))]
