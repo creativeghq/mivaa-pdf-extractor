@@ -44,16 +44,15 @@ def sourcing_corrections(summary: Dict[str, Any]) -> List[Correction]:
                               f"{added} manufacturer photo(s) added; {matched} low-resolution crop(s) replaced by one",
                               added + matched, detail={"manufacturer_images": added, "matched_crops": matched}))
     restored = _ids(summary.get("restored_ids"))
-    without = set(_ids(summary.get("restored_without_gemini")))
-    full = [i for i in restored if i not in without]
-    if full:
-        out.append(Correction("images_repaired", CORRECTED, f"{len(full)} low-resolution crop(s) repaired", len(full), full))
+    without = _ids(summary.get("kept_without_gemini"))
+    if restored:
+        out.append(Correction("images_repaired", CORRECTED, f"{len(restored)} low-resolution crop(s) repaired", len(restored), restored))
     if without:
         reasons = sorted(set(summary.get("gemini_unavailable_reasons") or [])) or ["unknown"]
         out.append(Correction(
             "images_repaired_without_gemini", DEGRADED,
-            f"{len(without)} patterned crop(s) got the plain clean-up because the Gemini repair was unavailable "
-            f"({'; '.join(reasons)[:200]}); redo them once it is back", len(without), sorted(without),
+            f"{len(without)} patterned crop(s) stay as the PDF holds them because the Gemini repair was unavailable "
+            f"({'; '.join(reasons)[:200]}); the next sourcing run retries them", len(without), without,
             {"reasons": reasons}))
     kept = _ids(summary.get("kept_source_ids"))
     if kept:

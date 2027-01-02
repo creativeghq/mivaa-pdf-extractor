@@ -73,7 +73,7 @@ np = pytest.importorskip("numpy")
 Image = pytest.importorskip("PIL.Image")
 
 _matching = _load("image_matching_under_test", "app/services/images/image_matching.py")
-classical_cleanup, is_patterned, match_score = _matching.classical_cleanup, _matching.is_patterned, _matching.match_score
+is_patterned, match_score = _matching.is_patterned, _matching.match_score
 pick_match, repair_is_faithful = _matching.pick_match, _matching.repair_is_faithful
 
 
@@ -110,10 +110,21 @@ def test_plain_tile_is_not_sent_to_a_generative_repair():
     assert not is_patterned(plain)
 
 
-def test_a_repair_that_redraws_the_picture_is_rejected_and_the_clean_up_is_accepted():
+def test_a_repair_that_redraws_the_picture_is_rejected_and_the_same_picture_is_accepted():
     source = _degrade(_texture(3))
-    assert repair_is_faithful(source, classical_cleanup(source), [50, 16])[0]
+    assert repair_is_faithful(source, source.copy(), [50, 16])[0]
     assert not repair_is_faithful(source, _texture(99), [50, 16])[0]
+
+
+def test_a_repair_that_blurs_the_veins_away_is_rejected():
+    # Geotiles: smoothed "repairs" kept a third of the detail and passed, because only the layout was compared.
+    from PIL import ImageFilter
+    veins = np.array(_texture(4))
+    for x in range(20, 290, 30):
+        cv2.line(veins, (x, 0), (x - 15, 99), (90, 80, 75), 1)
+    source = Image.fromarray(veins)
+    assert repair_is_faithful(source, source.copy(), [300, 100])[0]
+    assert not repair_is_faithful(source, source.filter(ImageFilter.GaussianBlur(3)), [300, 100])[0]
 
 
 
@@ -175,13 +186,6 @@ def test_the_page_finder_takes_the_page_whose_slug_spells_the_product():
     base = "https://www.cereuro.it/it/collezioni-ceramiche-euro/"
     links = [(base + "?5", "Collezioni"), (base + "30-out-door", ""), (base + "2-area", "AREA")]
     assert _site.candidate_pages(links, "OUTDOOR") == [base + "30-out-door"]
-
-
-def test_the_classical_cleanup_never_enlarges():
-    pytest.importorskip("cv2")
-    from PIL import Image as _Image
-    src = _Image.new("RGB", (51, 51), (90, 90, 95))
-    assert classical_cleanup(src).size == (51, 51)
 
 
 def test_a_repair_is_stored_at_most_the_audit_limit_over_its_real_pixels():
@@ -309,16 +313,6 @@ def test_an_image_made_from_a_crop_is_filed_under_the_crops_own_document():
     src = budget.blank_comments((_ROOT / "app/services/images/image_sourcing.py").read_text(encoding="utf-8"))
     assert '"document_id": document_id,' in src and '"document_id": self.document_id,' not in src
     assert 'cls, crop.get("document_id"))' in src and "verdict, crop_doc)" in src
-
-
-def test_the_gemini_redo_stops_when_gemini_cannot_run_and_passes_the_fidelity_gate_first():
-    budget = _load("comment_budget_for_redo", "scripts/comment_budget.py")
-    src = budget.blank_comments((_ROOT / "app/services/images/image_sourcing.py").read_text(encoding="utf-8"))
-    body = src[src.index("async def redo_repairs_with_gemini"):src.index("async def run_image_sourcing")]
-    stop = body.index('out["failed_to_run"] = ')
-    assert "break" in body[stop:stop + 90]
-    assert body.index("repair_is_faithful(") < body.index("s._store(") < body.index("s._supersede(")
-    assert body.index("is_patterned(") < body.index("s._gemini_restore(")
 
 
 def test_a_picture_the_series_page_shares_with_another_page_is_page_furniture():

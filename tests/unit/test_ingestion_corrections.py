@@ -32,8 +32,8 @@ def _by_code(corrections):
     return {c.code: c for c in corrections}
 
 
-def test_a_repair_that_fell_back_from_gemini_is_degraded_and_not_counted_as_repaired():
-    summary = {"restored_ids": ["a", "b", "c"], "restored_without_gemini": ["b", "c"],
+def test_a_crop_gemini_could_not_repair_is_degraded_and_not_counted_as_repaired():
+    summary = {"restored_ids": ["a"], "kept_without_gemini": ["b", "c"],
                "gemini_unavailable_reasons": ["HTTP 500: prepayment depleted", "HTTP 500: prepayment depleted"]}
     got = _by_code(ic.sourcing_corrections(summary))
     assert got["images_repaired"].outcome == ic.CORRECTED and got["images_repaired"].subjects == ["a"]
@@ -77,11 +77,12 @@ def test_sourcing_records_its_corrections_except_on_a_dry_run():
     assert "if not self.dry_run" in body and body.index("if not self.dry_run") < body.index("sourcing_corrections(")
 
 
-def test_the_gemini_fallback_is_marked_where_the_repair_is_stored():
+def test_a_crop_gemini_could_not_repair_is_marked_for_the_next_run():
     src = _code("app/services/images/image_sourcing.py")
     body = src[src.index("async def _repair"):src.index("async def run_product")]
     assert "gemini_failed = self._gemini_failure" in body
-    assert body.index('self.summary["restored_ids"]') < body.index('self.summary["restored_without_gemini"]')
+    assert 'self._mark(crop, "kept_source", retry_repair=gemini_failed)' in body and 'self.summary["kept_without_gemini"]' in body
+    assert 'quality.get("retry_repair")' in src[src.index("def _pending_crops"):src.index("def _has_images")]
 
 
 def test_every_way_gemini_can_not_run_says_why():

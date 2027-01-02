@@ -166,22 +166,6 @@ def is_patterned(img: Image.Image) -> bool:
     return float((edges > 0).mean()) > 0.03 or colour_spread > 6.0
 
 
-def classical_cleanup(img: Image.Image) -> Image.Image:
-    """Remove JPEG blocking without inventing anything, at the source's own size: non-local-means,
-    edge-preserving smoothing on lightness, stronger smoothing on colour, faint grain so it does
-    not look waxy. Never enlarged: an upscale adds no detail, only smoothing."""
-    a = cv2.cvtColor(_rgb(img), cv2.COLOR_RGB2BGR)
-    a = cv2.fastNlMeansDenoisingColored(a, None, 7, 10, 7, 21)
-    lab = cv2.cvtColor(a, cv2.COLOR_BGR2LAB)
-    l, ca, cb = cv2.split(lab)
-    l = cv2.bilateralFilter(l, 9, 30, 9)
-    ca, cb = cv2.GaussianBlur(ca, (0, 0), 3), cv2.GaussianBlur(cb, (0, 0), 3)
-    a = cv2.cvtColor(cv2.merge([l, ca, cb]), cv2.COLOR_LAB2BGR)
-    noise = np.random.default_rng(0).normal(0, 2.0, a.shape)
-    a = np.clip(a.astype(np.float32) + noise, 0, 255).astype(np.uint8)
-    return Image.fromarray(cv2.cvtColor(a, cv2.COLOR_BGR2RGB))
-
-
 def within_upscale(img: Image.Image, native_px: Optional[Sequence[int]], limit: float) -> Image.Image:
     """The repair scaled down to at most `limit` x its source's real pixels: past that it is enlargement, not detail."""
     try:
@@ -194,9 +178,19 @@ def within_upscale(img: Image.Image, native_px: Optional[Sequence[int]], limit: 
     return img.resize((max(1, int(img.width * s)), max(1, int(img.height * s))), Image.LANCZOS)
 
 
+#: A repair holding less than this share of its source's fine detail is a blur of it.
+REPAIR_MIN_DETAIL = 0.7
+
+
+def _detail(gray: np.ndarray) -> float:
+    """Detail wider than a pixel, so compression blocks and grain do not count as sharpness."""
+    g = gray.astype(np.float32)
+    return float(np.abs(cv2.GaussianBlur(g, (0, 0), 1.2) - cv2.GaussianBlur(g, (0, 0), 3)).mean())
+
+
 def repair_is_faithful(source: Image.Image, repaired: Image.Image, native_px: Optional[List[int]]) -> Tuple[bool, float]:
     """Shrink the repair back to the source's real resolution: if it is no longer the same picture,
-    the model redrew it."""
+    the model redrew it, and a repair with less detail than the source is no repair."""
     s = _trim_border(_rgb(source))
     r = _rgb(repaired)
     w = min(int(native_px[0]) if native_px else s.shape[1], 256)
@@ -211,7 +205,10 @@ def repair_is_faithful(source: Image.Image, repaired: Image.Image, native_px: Op
         # Zero-mean correlation ignores brightness/contrast and asks only whether the structure lines up.
         a, b = sg - sg.mean(), rg - rg.mean()
         v = float((a * b).sum() / (np.sqrt((a * a).sum() * (b * b).sum()) or 1.0))
-    return v >= REPAIR_MIN_SSIM, round(v, 3)
+    full = cv2.cvtColor(s, cv2.COLOR_RGB2GRAY)
+    same_size = cv2.cvtColor(cv2.resize(r, (full.shape[1], full.shape[0]), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
+    sharp = _detail(same_size) >= REPAIR_MIN_DETAIL * _detail(full)
+    return v >= REPAIR_MIN_SSIM and sharp, round(v, 3)
 
 
 #: A render whose real content covers less of its canvas than this is a scale drawing of a format.
