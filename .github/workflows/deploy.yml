@@ -344,8 +344,9 @@ jobs:
 
       # 4.1. Setup deployment environment
       - name: 🔧 Setup deployment environment
+        timeout-minutes: 15
         run: |
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           set -e
 
           # Function to handle errors
@@ -472,7 +473,7 @@ jobs:
       - name: 📦 Install Python packages
         if: steps.gate.outputs.install_deps == 'true'
         run: |
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           cd /var/www/mivaa-pdf-extractor
           # Blue-green: CLONE the known-good live venv aside (.venv_new) and apply only the
           # dependency DELTA to the clone — the live .venv is never mutated mid-install, and we
@@ -514,7 +515,7 @@ jobs:
       - name: ✅ Verify package installations
         if: steps.gate.outputs.install_deps == 'true'
         run: |
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           cd /var/www/mivaa-pdf-extractor
           source .venv/bin/activate
           export LD_LIBRARY_PATH=\"/usr/lib/x86_64-linux-gnu:\$LD_LIBRARY_PATH\"
@@ -667,7 +668,7 @@ jobs:
           echo "📦 Generating final package installation status..."
 
           # Get the actual package status from the server
-          PACKAGE_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          PACKAGE_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           cd /var/www/mivaa-pdf-extractor
           if [ -f .venv/bin/activate ]; then
             source .venv/bin/activate
@@ -703,7 +704,7 @@ jobs:
           echo "✅ Final package status added to deployment summary"
 
           # Add collapsible installation logs section
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           cd /var/www/mivaa-pdf-extractor
           echo '=== Package Installation Logs ===' > /tmp/installation_logs.txt
           echo 'Timestamp: \$(date)' >> /tmp/installation_logs.txt
@@ -729,7 +730,7 @@ jobs:
           fi
           " 2>/dev/null || echo "Could not create installation logs file"
 
-          INSTALLATION_LOGS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "cat /tmp/installation_logs.txt 2>/dev/null" || echo "Could not retrieve installation logs")
+          INSTALLATION_LOGS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "cat /tmp/installation_logs.txt 2>/dev/null" || echo "Could not retrieve installation logs")
 
           # Check if installation logs are empty or just contain basic info
           if [ ${#INSTALLATION_LOGS} -lt 100 ] || [[ "$INSTALLATION_LOGS" == *"Could not retrieve"* ]]; then
@@ -745,7 +746,7 @@ jobs:
           echo "📦 Running fallback package status check..."
 
           # Try to get basic status information
-          BASIC_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          BASIC_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           echo '=== Basic System Status ==='
           echo 'Server: Online ✅'
           echo 'SSH Connection: Working ✅'
@@ -782,7 +783,7 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
 
           # Add comprehensive deployment logs section
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           echo '=== Comprehensive Deployment Logs ===' > /tmp/deployment_logs.txt
           echo 'Timestamp: \$(date)' >> /tmp/deployment_logs.txt
           echo '' >> /tmp/deployment_logs.txt
@@ -827,7 +828,7 @@ jobs:
           fi
           " 2>/dev/null || echo "Could not create deployment logs file"
 
-          DEPLOYMENT_LOGS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "cat /tmp/deployment_logs.txt 2>/dev/null" || echo "Could not retrieve deployment logs")
+          DEPLOYMENT_LOGS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "cat /tmp/deployment_logs.txt 2>/dev/null" || echo "Could not retrieve deployment logs")
 
           # Check if deployment logs are empty or just contain basic info
           if [ ${#DEPLOYMENT_LOGS} -lt 100 ] || [[ "$DEPLOYMENT_LOGS" == *"Could not retrieve"* ]]; then
@@ -846,7 +847,7 @@ jobs:
         if: steps.gate.outputs.rewrite_unit == 'true'
         run: |
           echo "🔧 Creating/updating systemd service file..."
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} 'sudo tee /etc/systemd/system/mivaa-pdf-extractor.service > /dev/null' << 'SERVICE_EOF'
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} 'sudo tee /etc/systemd/system/mivaa-pdf-extractor.service > /dev/null' << 'SERVICE_EOF'
           [Unit]
           Description=Mivaa PDF Extractor FastAPI service
           After=network.target
@@ -973,7 +974,7 @@ jobs:
           SERVICE_EOF
 
           echo "🔒 Securing systemd service file permissions..."
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           # Restrict permissions to root-only (600)
           sudo chmod 600 /etc/systemd/system/mivaa-pdf-extractor.service
 
@@ -1057,7 +1058,7 @@ jobs:
           REMOTE_DRAIN_RESTART
 
           # Poll for 'active' on a fresh ssh session.
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           sudo systemctl daemon-reload
           sudo systemctl enable mivaa-pdf-extractor
 
@@ -1109,7 +1110,7 @@ jobs:
       # /etc/mivaa-maintenance.env on the server only, so a run without it exits 78 and Agent Ops reports no run.
       - name: 🧹 Install server maintenance timer
         run: |
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} '
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} '
           set -e
           SRC=/var/www/mivaa-pdf-extractor/scripts/maintenance/systemd
           CHANGED=0
@@ -1128,7 +1129,7 @@ jobs:
       - name: 🎬 Install the video renderer
         continue-on-error: true
         run: |
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} 'bash /var/www/mivaa-pdf-extractor/video_engine/install.sh'
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} 'bash /var/www/mivaa-pdf-extractor/video_engine/install.sh'
 
       # 6. Health Check & Diagnostics
       - name: 🏥 Health Check & Diagnostics
@@ -1145,7 +1146,7 @@ jobs:
 
           # Perform health check from the server itself (not from GitHub runner)
           # This avoids SSL certificate issues and firewall restrictions
-          HTTP_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /tmp/health_response.json -w '%{http_code}' '$HEALTH_URL'" || echo "000")
+          HTTP_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /tmp/health_response.json -w '%{http_code}' '$HEALTH_URL'" || echo "000")
 
           echo "📊 Health Check Results:"
           echo "  • URL: $HEALTH_URL"
@@ -1155,7 +1156,7 @@ jobs:
           echo "📋 Capturing service logs and system information..."
 
           # Create a temporary file to store logs
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "
           echo '=== MIVAA PDF Extractor Service Logs ===' > /tmp/service_logs.txt
           echo 'Timestamp: \$(date)' >> /tmp/service_logs.txt
           echo '' >> /tmp/service_logs.txt
@@ -1182,7 +1183,7 @@ jobs:
           " 2>/dev/null || echo "Could not create service logs file"
 
           # Retrieve the logs
-          SERVICE_LOGS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "cat /tmp/service_logs.txt 2>/dev/null" || echo "Could not retrieve service logs")
+          SERVICE_LOGS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "cat /tmp/service_logs.txt 2>/dev/null" || echo "Could not retrieve service logs")
 
           # Debug: Show log length
           echo "📊 Service logs captured: ${#SERVICE_LOGS} characters"
@@ -1276,7 +1277,7 @@ jobs:
             echo "✅ Health check PASSED - Service is healthy!"
             echo "📄 Response:"
             # Retrieve the health response from the server
-            ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "cat /tmp/health_response.json 2>/dev/null" || echo "  (No response body)"
+            ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "cat /tmp/health_response.json 2>/dev/null" || echo "  (No response body)"
 
             # Add success to summary
             echo "| **🏥 Health Endpoint** | ✅ HEALTHY | HTTP 200 - Service responding correctly |" >> $GITHUB_STEP_SUMMARY
@@ -1287,11 +1288,11 @@ jobs:
             echo "🔍 Testing additional endpoints..."
 
             # Test API docs
-            DOCS_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/docs'" || echo "000")
+            DOCS_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/docs'" || echo "000")
             echo "  • API Docs (/docs): $DOCS_STATUS"
 
             # Test OpenAPI schema
-            OPENAPI_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/openapi.json'" || echo "000")
+            OPENAPI_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/openapi.json'" || echo "000")
             echo "  • OpenAPI Schema (/openapi.json): $OPENAPI_STATUS"
 
             # Add endpoint tests to summary
@@ -1312,7 +1313,7 @@ jobs:
             echo "🚨 HTTP Status: $HTTP_STATUS"
             echo "📄 Response (if any):"
             # Retrieve the health response from the server
-            ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "cat /tmp/health_response.json 2>/dev/null" || echo "  (No response received)"
+            ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "cat /tmp/health_response.json 2>/dev/null" || echo "  (No response received)"
 
             # Add failure to summary
             echo "| **🏥 Health Endpoint** | ❌ UNHEALTHY | HTTP $HTTP_STATUS - Service not responding correctly |" >> $GITHUB_STEP_SUMMARY
@@ -1323,7 +1324,7 @@ jobs:
             echo "====================================="
 
             # SSH into server and gather diagnostics
-            DIAGNOSTIC_LOGS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} '
+            DIAGNOSTIC_LOGS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} '
             echo "🔍 AUTOMATIC DIAGNOSTICS - Service Health Check Failed"
             echo "======================================================"
             echo ""
@@ -1404,7 +1405,7 @@ jobs:
             sleep 10
 
             # Re-test health endpoint from the server itself
-            RETEST_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /tmp/health_retest.json -w '%{http_code}' 'https://v1api.materialshub.gr/health'" || echo "000")
+            RETEST_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /tmp/health_retest.json -w '%{http_code}' 'https://v1api.materialshub.gr/health'" || echo "000")
             echo "🔍 Re-test Results:"
             echo "  • HTTP Status: $RETEST_STATUS"
 
@@ -1433,10 +1434,10 @@ jobs:
           # Get FINAL current status of all endpoints for accurate Service Endpoints table
           # Run curl from the server itself to avoid SSL/firewall issues
           echo "🔍 Getting final current status of all endpoints for Service Endpoints table..."
-          FINAL_HEALTH_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/health' --connect-timeout 10 --max-time 30" || echo "000")
-          FINAL_DOCS_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/docs' --connect-timeout 10 --max-time 30" || echo "000")
-          FINAL_REDOC_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/redoc' --connect-timeout 10 --max-time 30" || echo "000")
-          FINAL_OPENAPI_STATUS=$(ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/openapi.json' --connect-timeout 10 --max-time 30" || echo "000")
+          FINAL_HEALTH_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/health' --connect-timeout 10 --max-time 30" || echo "000")
+          FINAL_DOCS_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/docs' --connect-timeout 10 --max-time 30" || echo "000")
+          FINAL_REDOC_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/redoc' --connect-timeout 10 --max-time 30" || echo "000")
+          FINAL_OPENAPI_STATUS=$(ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} "curl -s -o /dev/null -w '%{http_code}' 'https://v1api.materialshub.gr/openapi.json' --connect-timeout 10 --max-time 30" || echo "000")
 
           echo "📊 Final Status Summary:"
           echo "  • Health: $FINAL_HEALTH_STATUS"
@@ -1498,7 +1499,7 @@ jobs:
       - name: 🔥 Post-deploy flow smoke (gate)
         run: |
           echo "Exercising critical flows /health does not cover (.or_ cron path + embedding contract)..."
-          ssh -o StrictHostKeyChecking=no root@${{ env.MIVAA_HOST }} '
+          ssh -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10 root@${{ env.MIVAA_HOST }} '
             set -e
             CRON=$(systemctl show mivaa-pdf-extractor -p Environment | tr " " "\n" | grep "^CRON_SECRET=" | cut -d "=" -f2)
             echo "→ embedding contract (/api/embeddings/clip-text → 1024D)"
