@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -32,6 +33,8 @@ MAX_GAIN_DB = 12.0
 BLOODMOTION_VERSION = "0.5.0"
 BLOODMOTION = os.environ.get("BLOODMOTION", "/opt/bloodmotion/bloodmotion/bloodmotion")
 BLOODMOTION_SECONDS = 270
+# Every clip picture stays in memory, about 8 MB each, until the process ends; the server allows 1.8 GB.
+PIECE_SECONDS = 3
 
 
 def _download(url: str, target: Path, what: str) -> None:
@@ -333,6 +336,16 @@ def _blood_run(args: list[str], film: Path, env: dict[str, str]) -> str:
     return said
 
 
+def pieces(duration: float, filmed: bool) -> list[tuple[float, float]]:
+    """The stretches a film is drawn in, one process each: a film with a clip in it would not fit in memory whole."""
+    if not filmed or duration <= PIECE_SECONDS:
+        return [(0, duration)]
+    count = math.ceil(duration / PIECE_SECONDS)
+    # A last piece under one second joins the one before it.
+    count -= 1 if duration - (count - 1) * PIECE_SECONDS < 1 else 0
+    return [(n * PIECE_SECONDS, duration if n == count - 1 else (n + 1) * PIECE_SECONDS) for n in range(count)]
+
+
 def _blood(job: dict, clips: dict[str, dict], film: Path, out: Path) -> Drawn:
     if "data-composition-id" not in job["html"]:
         raise RuntimeError("This page was not made for bloodmotion.")
@@ -349,9 +362,18 @@ def _blood(job: dict, clips: dict[str, dict], film: Path, out: Path) -> Drawn:
     shown = re.findall(r"shows (\w+)", said)
     if not cues or len(shown) != len(moments):
         raise RuntimeError(f"bloodmotion did not say what the scene shows and sounds like: {said[-300:].strip()}")
-    picture = out / "blood.mp4"
-    # --strict: without it a page with an error still ends as a video, and as a success.
-    _blood_run(["render", str(film), "-o", str(picture), "--fps", str(job["fps"]), "--quality", "high", "--strict", "--no-cache"], film, env)
+    parts = pieces(job["duration"], bool(clips))
+    files = [out / f"blood{n}.mp4" for n in range(len(parts))]
+    for file, (start, end) in zip(files, parts, strict=True):
+        span = ["--start", f"{start:g}", "--end", f"{end:g}"] if len(parts) > 1 else []
+        # --strict: without it a page with an error still ends as a video, and as a success.
+        _blood_run(["render", str(film), "-o", str(file), "--fps", str(job["fps"]), "--quality", "high", "--strict", "--no-cache", *span], film, env)
+    picture = files[0]
+    if len(parts) > 1:
+        names = out / "pieces.txt"
+        names.write_text("".join(f"file '{f.name}'\n" for f in files), encoding="utf-8")
+        picture = out / "blood.mp4"
+        _run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-i", str(names), "-c", "copy", str(picture)], "The pieces could not be joined")
     return picture, json.loads(cues.group(1)), shown
 
 

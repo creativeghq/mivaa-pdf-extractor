@@ -22,6 +22,8 @@ Nice=15
 MemoryMax=1800M
 MemorySwapMax=512M
 OOMScoreAdjust=900
+# Only the drawing that grew too large ends, so the service can hand that video to Modal.
+OOMPolicy=continue
 TasksMax=256
 
 # The program is young and draws pages with users' words in them, so it reaches no file, key or service of this server.

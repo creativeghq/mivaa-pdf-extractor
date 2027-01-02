@@ -195,3 +195,12 @@ def test_the_backup_engine_sets_a_keyframe_every_two_seconds(renderer, tmp_path)
     times = [float(at) for at in re.findall(r"pts_time:([\d.]+)", said)]
     assert len(times) >= 3
     assert max(b - a for a, b in zip(times, times[1:], strict=False)) <= 2
+
+
+@pytest.mark.parametrize("duration", [2, 3, 3.5, 9.5, 11, 15, 30])
+def test_a_film_with_a_clip_is_drawn_in_pieces_that_cover_it_once(renderer, duration):
+    parts = renderer.pieces(duration, True)
+    assert parts[0][0] == 0 and parts[-1][1] == duration
+    assert all(a[1] == b[0] for a, b in zip(parts, parts[1:], strict=False))
+    assert all(1 <= end - start < renderer.PIECE_SECONDS + 1 for start, end in parts)
+    assert renderer.pieces(duration, False) == [(0, duration)]
