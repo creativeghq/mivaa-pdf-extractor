@@ -130,3 +130,10 @@ def test_a_numbered_certificate_replaces_only_our_own_unnumbered_mention():
 def test_floor_certificate_reaches_porcelain_unless_it_is_for_walls():
     floors = cert(covers=["porcelain"], use="floors")
     assert md.covered(floors, [product("open", "porcelain"), product("wall", "porcelain", "Wall")]) == ["open"]
+
+
+def test_a_certificate_behind_a_redirect_link_is_found():
+    link = "https://maker.com/link.php?link=https%3A%2F%2Fcdn.net%2Ffiles%2FCertificate_ISO9001.pdf&code=7e"
+    assert md.wanted_files([(link, "")]) == ["https://cdn.net/files/Certificate_ISO9001.pdf"]
+    assert md.wanted_files([(link.replace("Certificate_ISO9001", "CAT_GENERAL"), "")]) == []
+    assert md.wanted_files([(link.replace("Certificate_ISO9001", "GlobalEPD_EN_17160"), "")])

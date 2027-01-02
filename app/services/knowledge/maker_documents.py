@@ -14,7 +14,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import parse_qsl, quote, unquote, urljoin, urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ MIN_TEXT = 60
 BUCKET = "pdf-documents"
 
 DOCUMENT_WORDS = re.compile(
-    r"certif|declara|conformi|garant|warrant|\bce\b|ukca|\biso\b|\bems\b|\bqms\b|ukas|floor ?score|greenguard|\bepd\b|\bdop\b|"
+    r"certif|declara|conformi|garant|warrant|\bce\b|ukca|\biso\b|\bems\b|\bqms\b|ukas|floor ?score|greenguard|epd\b|\bvoc\b|\bdop\b|"
     r"\bfdes\b|leed|upec|saso|\bccc\b|decree|politic|policy|quality|calidad|qualit|recom|instal|laying|colocaci|\bposa\b|"
     r"mainten|manten|manuten|clean|limpieza|pulizia|care|technical|tecnic|technik|fire|slip|safety|\bsds\b", re.I)
 CATALOGUE_WORDS = re.compile(r"catalog|katalog|brochure|folleto|lookbook|magazine|price|tarifa|listino", re.I)
@@ -90,10 +90,19 @@ def last_part(url: str) -> str:
     return spaced(unquote(urlparse(url).path.rstrip("/").rsplit("/", 1)[-1]))
 
 
+def direct_pdf(url: str) -> str:
+    """The PDF behind a redirect link such as `/link.php?link=https%3A%2F%2Fcdn…%2Ffile.pdf`, else the address itself."""
+    for _name, value in parse_qsl(urlparse(url).query):
+        if re.match(r"https://[^?#]+\.pdf$", value, re.I):
+            return quote(unquote(value), safe=":/%")
+    return url
+
+
 def wanted_files(links: Iterable[Tuple[str, str]]) -> List[str]:
     """PDF links that read as a certificate, a warranty or a guide. A catalogue is never one."""
     out: List[str] = []
-    for url, text in links:
+    for link, text in links:
+        url = direct_pdf(link)
         name = last_part(url)
         if re.search(r"\.pdf$", urlparse(url).path, re.I) and DOCUMENT_WORDS.search(f"{name} {text}") and not CATALOGUE_WORDS.search(f"{name} {text}"):
             if url not in out:
@@ -251,7 +260,6 @@ async def site_files(website: str) -> Dict[str, Any]:
     homes = [home, *([other] if english and (other := await site.fetch_html(english)) else [])]
     pages = list(dict((u, (u, t)) for h in homes for u, t in site.parse_page(h[1], h[0])[0]).values())
     ranked = sorted(pages, key=lambda p: (not DOCUMENT_WORDS.search(f"{urlparse(p[0]).path} {p[1]}"), "/en/" not in p[0], urlparse(p[0]).path.count("/")))
-    host = (urlparse(home[0]).hostname or "").removeprefix("www.")
     links: List[Tuple[str, str]] = []
     fetched, seen = list(homes), {u for u, _ in ranked[:MAX_PAGES_CRAWLED]}
     fetched += [f for f in await asyncio.gather(*(site.fetch_html(u) for u in seen)) if f]
@@ -266,9 +274,7 @@ async def site_files(website: str) -> Dict[str, Any]:
         parser = site._PageParser()
         parser.feed(html)
         for href, text in parser.links:
-            url = urljoin(final_url, href.strip()).split("#")[0]
-            if (urlparse(url).hostname or "").removeprefix("www.").endswith(host):
-                links.append((url, text))
+            links.append((urljoin(final_url, href.strip()).split("#")[0], text))  # a maker's files often sit on a file server; the reading checks the name
     files = wanted_files(links)[:MAX_FILES]
     return {"status": "found" if files else "no_documents_on_site", "files": files}
 
