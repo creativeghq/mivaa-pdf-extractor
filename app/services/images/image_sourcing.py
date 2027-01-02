@@ -699,6 +699,10 @@ class ImageSourcing:
                 self.summary["errors"].append(f"{product.get('name')}: {str(e)[:160]}")
             await asyncio.sleep(0)
         self.summary["per_product"] = reports
+        if analysed and not self.dry_run:
+            # A maker's page also shows rooms of its other series: those go to the series they name.
+            from app.services.images.label_linking import reattribute_site_photos
+            self.summary["moved_to_named_series"] = (await reattribute_site_photos(self.db, self.document_id, job_id=self.job_id))["moved"]
         from app.services.embeddings.embedding_deferral import embeddings_deferred
         if analysed and not self.dry_run and not embeddings_deferred():
             from app.services.embeddings.document_embed_run import reroll_products

@@ -47,6 +47,10 @@ def _embedded_images(page: "pymupdf.Page", bound: "pymupdf.Rect") -> List[Dict[s
         w, h = info.get("width") or 0, info.get("height") or 0
         if rect.is_empty or full.width <= 0 or full.height <= 0 or not w or not h:
             continue
+        # A photo stored on its side (a 90 degree placement) has its stored width along the page's height.
+        a, b = (info.get("transform") or (1, 0))[:2]
+        if abs(b) > abs(a):
+            w, h = h, w
         out.append({"rect": rect, "full": full, "dpi": min(w / full.width, h / full.height) * 72})
     return out
 

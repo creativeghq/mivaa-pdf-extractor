@@ -98,3 +98,14 @@ def test_a_photo_inside_one_half_and_a_page_wide_background_are_left_alone():
     background = _spread_photo(0, 1134, left)
     small = _region(100, 160, 100, 200)
     assert geo.gutter_photo_regions([small], [background], left, _identity) == [small]
+
+
+@pytest.mark.parametrize("rotate", [0, 90])
+def test_a_photo_stored_on_its_side_has_the_same_resolution_as_one_stored_upright(rotate):
+    upright = rotate == 0
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, *((600, 1400) if upright else (1400, 600))), False)
+    page = pymupdf.open().new_page(width=600, height=900)
+    page.insert_image(pymupdf.Rect(50, 50, 350, 750), pixmap=pix, rotate=rotate)
+    found = geo._embedded_images(page, page.rect)
+    assert [round(e["dpi"]) for e in found] == [144]
+    assert geo.assess_source_quality(found[0]["rect"], found[0]["dpi"])["verdict"] == "ok"
