@@ -147,3 +147,19 @@ def test_a_complete_table_is_left_alone():
     manager = Manager(band_tables())
     el, report = run(table(rows), manager)
     assert manager.calls == 0 and el["metadata"]["needs_review"] is False and report["complete"] == 1
+
+
+def test_a_letter_o_in_a_code_becomes_the_printed_zero_only_when_the_page_has_that_number():
+    from app.services.pdf.table_repair import letter_zeros_fixed
+    html = "<table><tr><td>MO85</td><td>MO12</td><td>DEMO85</td></tr></table>"
+    assert letter_zeros_fixed(html, {"085"}) == html.replace(">MO85<", ">M085<")
+    assert letter_zeros_fixed(html, None) == html
+
+
+def test_a_second_reading_with_the_same_rows_and_right_codes_is_adopted():
+    from app.services.pdf.ocr_completeness import assess_table
+    from app.services.pdf.table_repair import should_adopt
+    wrong = "<table><tr><td>60x60</td><td>MO85</td></tr></table>"
+    before, after = (assess_table(h, reference_numbers={"085"}) for h in (wrong, wrong.replace("MO85", "M085")))
+    assert should_adopt(before, after) and not should_adopt(after, before)
+    assert not should_adopt(before, assess_table("", reference_numbers={"085"}))

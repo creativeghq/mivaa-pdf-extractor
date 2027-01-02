@@ -40,13 +40,13 @@ async def drop_crops_the_site_shows(images: List[Dict[str, Any]], product_id: Op
 
     Both checks must pass: the vision coverage check, then the colour and size gate. Any failure keeps the crop.
     """
-    import io
     import httpx
     from PIL import Image
     from app.services.core.claude_models import SONNET
     from app.services.core.supabase_client import get_supabase_client
     from app.services.images.gallery_coverage import coverage
     from app.services.images.image_matching import gallery_can_replace
+    from app.services.pdf.embedded_image_format import open_in_screen_colours
     from app.services.utilities.prompt_registry import load_prompt
 
     log = log or logger
@@ -71,7 +71,7 @@ async def drop_crops_the_site_shows(images: List[Dict[str, Any]], product_id: Op
             for url in photos:
                 r = await http.get(url)
                 if r.status_code == 200:
-                    site.append(Image.open(io.BytesIO(r.content)).convert("RGB"))
+                    site.append(open_in_screen_colours(r.content))
         if not site:
             return images
         covered = await coverage([s for _, s in small], site, product_name=product["name"], model=SONNET,

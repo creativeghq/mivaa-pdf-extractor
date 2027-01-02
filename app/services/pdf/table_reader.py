@@ -14,7 +14,7 @@ import os
 from typing import Any, Dict, List, Optional
 
 from app.services.pdf.ocr_completeness import COMPLETE, SUSPECT, TRUNCATED, assess_table, ink_profile_of, text_line_bands
-from app.services.pdf.table_repair import _take_budget, should_adopt
+from app.services.pdf.table_repair import _take_budget, letter_zeros_fixed, should_adopt
 from app.services.pdf.text_layer_extractor import reference_numbers, rows_to_html
 
 logger = logging.getLogger(__name__)
@@ -125,14 +125,15 @@ async def reread_flagged_tables(
             meta["claude_reader"] = "failed: no_rows"
             report["claude_failed"] += 1
             continue
-        html = rows_to_html(rows)
+        html = letter_zeros_fixed(rows_to_html(rows), ref)
         after = assess_table(html, visible_lines=lines, reference_numbers=ref)
         if should_adopt(before, after):
             meta["html"] = html
             el["text_content"] = html
             meta["recovered_by"] = "claude_reader"
             meta.update(after.as_metadata())
-            meta["needs_review"] = after.status != COMPLETE or answer.get("complete") is False
+            # The reader's own doubt counts only where the page text cannot confirm the numbers.
+            meta["needs_review"] = after.status != COMPLETE or (answer.get("complete") is False and after.missing_share != 0)
             meta["claude_reader"] = "adopted"
             report["claude_adopted"] += 1
         else:

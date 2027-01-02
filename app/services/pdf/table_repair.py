@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 from typing import Any, Dict, List, Optional
 
@@ -20,9 +21,16 @@ STATUS_RANK = {COMPLETE: 0, SUSPECT: 1, TRUNCATED: 2}
 REPAIR_MIN_ROWS = 4
 REPAIR_MAX_TABLES_PER_PAGE = 3
 REPAIR_MAX_BANDS = 6
-ADOPT_MIN_ROW_GAIN = 1.1
+
+_LETTER_ZERO = re.compile(r"(?<![A-Za-z0-9])([A-Z])O(\d{2,3})(?![A-Za-z0-9])")
 
 _budget_lock = threading.Lock()
+
+
+def letter_zeros_fixed(content: str, reference: Optional[set]) -> str:
+    """"MO85" read for the printed "M085": the letter O becomes a zero when the PDF's own text has that number."""
+    known = reference or set()
+    return _LETTER_ZERO.sub(lambda m: f"{m[1]}0{m[2]}" if f"0{m[2]}" in known else m[0], content or "")
 
 
 def table_contents(regions: List[Any]) -> str:
@@ -45,7 +53,8 @@ def repair_with_bands(manager: Any, crop: Any, physical_page: int, job_id: Optio
 
 
 def should_adopt(before: Any, after: Any) -> bool:
-    if after.rows < before.rows * ADOPT_MIN_ROW_GAIN:
+    """A second reading wins when it loses no row and measures better; the same rows read correctly is a gain."""
+    if after.rows < before.rows:
         return False
     if STATUS_RANK[after.status] < STATUS_RANK[before.status]:
         return True
@@ -88,6 +97,11 @@ def verify_ocr_tables(
         if words:
             ref = reference_numbers(words, (box[0] / zoom + ox, box[1] / zoom + oy, box[2] / zoom + ox, box[3] / zoom + oy)) or None
         content = meta.get("html") or el.get("text_content") or ""
+        fixed = letter_zeros_fixed(content, ref)
+        if fixed != content:
+            content = el["text_content"] = fixed
+            if meta.get("html"):
+                meta["html"] = fixed
         capped = bool(meta.get("truncation_suspected"))
         verdict = assess_table(content, visible_lines=lines, reference_numbers=ref, generation_capped=capped)
         report["checked"] += 1

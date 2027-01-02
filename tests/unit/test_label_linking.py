@@ -113,3 +113,14 @@ def test_a_series_named_like_a_colour_labels_images_only_on_its_own_pages():
                           {"b": {455}, "p": {441}}, {}, {"blanco"})
     assert set(ctx.series_for(441)) == {"portland"}
     assert set(ctx.series_for(455)) == {"blanco", "portland"}
+
+
+def test_a_room_photo_named_with_a_glued_colour_belongs_to_that_series_alone():
+    series = {"Galio": ("galio",), "Statuary": ("statuary",), "Memory": ("memory",), "Arco": ("arco",)}
+    colours = {"Galio": ["turquesa"], "Statuary": ["blanco"], "Memory": ["marfil"], "Arco": ["white"]}
+    named = lambda f: ll.series_photographed(f"https://x/{f}", series, colours)
+    assert named("AMB_GALIOTURQUESA60X120-1024x717.jpg") == "Galio"
+    assert named("AMB_MEMORYMARFIL120X120_RLVMEMORYMARFIL60X120-1024x717.jpg") == "Memory"
+    assert named("AMB_GALIOTURQUESA60X120_STATUARYBLANCO60X120.jpg") is None
+    assert named("AMB_ARCOIRIS60X120.jpg") is None and named("29228-1024x717.jpg") is None
+    assert ll.names_series("https://x/AMB_RLVMEMORYMARFIL60X120.jpg", ("memory",))

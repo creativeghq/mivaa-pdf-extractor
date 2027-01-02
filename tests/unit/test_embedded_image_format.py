@@ -34,3 +34,20 @@ def test_a_print_colour_jpeg_is_stored_in_screen_colours(monkeypatch):
     monkeypatch.setattr(_module, "screen_colour_jpeg", lambda data: b"rgb:" + data)
     assert to_readable_image(b"raw", "jpeg", _must_not_decode, components=4) == (b"rgb:raw", "jpeg")
     assert to_readable_image(b"raw", "jpeg", _must_not_decode, components=3) == (b"raw", "jpeg")
+
+
+def test_a_downloaded_print_colour_file_is_opened_through_the_same_conversion(monkeypatch):
+    import io
+
+    import pytest
+    Image = pytest.importorskip("PIL.Image")
+    eif = _module
+
+    def saved(mode, colour):
+        buf = io.BytesIO()
+        Image.new(mode, (8, 8), colour).save(buf, "JPEG")
+        return buf.getvalue()
+
+    monkeypatch.setattr(eif, "screen_colour_jpeg", lambda data: saved("RGB", (200, 180, 160)))
+    assert eif.open_in_screen_colours(saved("CMYK", (10, 20, 30, 0))).getpixel((4, 4))[0] in range(195, 206)
+    assert eif.open_in_screen_colours(saved("RGB", (20, 20, 20))).getpixel((4, 4))[0] in range(15, 26)

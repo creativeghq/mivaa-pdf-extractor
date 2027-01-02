@@ -362,6 +362,33 @@ def series_in_file_name(url: str, series: Dict[str, Tuple[str, ...]]) -> Optiona
     return best
 
 
+def _listed(value: Any) -> List[str]:
+    return [v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str)]
+
+
+def series_photographed(url: str, series: Dict[str, Tuple[str, ...]], colours: Dict[str, Iterable[str]]) -> Optional[str]:
+    """`series_in_file_name`, or the one series a room photo names with its colour or size glued on.
+
+    `AMB_GALIOTURQUESA60X120.jpg` is Galio. Two series in one name show two products: nobody's alone.
+    """
+    named = series_in_file_name(url, series)
+    if named:
+        return named
+    found = set()
+    for part in re.split(r"[-_]+", tokens_slug(url)):
+        fits = [n for n, tokens in series.items() if len("".join(tokens)) >= 4 and part.startswith("".join(tokens))
+                and any(part[len("".join(tokens)):].startswith(c) for c in [*"0123456789", *("".join(tokens_of(x)) for x in colours.get(n) or ())] if c)]
+        if fits:
+            found.add(max(fits, key=lambda n: len("".join(series[n]))))
+    return found.pop() if len(found) == 1 else None
+
+
+def names_series(url: str, tokens: Sequence[str]) -> bool:
+    """The file name holds this series' name, as its own words or glued to a colour or size."""
+    parts, glued = re.split(r"[-_]+", tokens_slug(url)), "".join(tokens)
+    return _contains(parts, tokens) or (len(glued) >= 4 and any(glued in p for p in parts))
+
+
 def tokens_slug(url: str) -> str:
     stem = (url or "").rsplit("/", 1)[-1].rsplit(".", 1)[0]
     normalized = unicodedata.normalize("NFKD", stem).encode("ascii", "ignore").decode().lower()
@@ -374,15 +401,16 @@ async def reattribute_site_photos(supabase: Any, document_id: str, *, apply: boo
     from app.services.pdf.ingestion_corrections import CORRECTED, Correction, record
 
     db = getattr(supabase, "client", supabase)
-    products = _all(lambda: db.table("products").select("id, name, workspace_id, brand_company_id").eq("source_document_id", document_id).order("id"))
+    products = _all(lambda: db.table("products").select("id, name, workspace_id, brand_company_id, metadata").eq("source_document_id", document_id).order("id"))
     summary: Dict[str, Any] = {"moved": 0, "per_image": []}
     if not products:
         return summary
     workspace = products[0]["workspace_id"]
     known = list(products)
     for brand in {p["brand_company_id"] for p in products if p.get("brand_company_id")}:
-        known += _all(lambda: db.table("products").select("id, name, workspace_id, brand_company_id").eq("workspace_id", workspace).eq("brand_company_id", brand).order("id"))
+        known += _all(lambda: db.table("products").select("id, name, workspace_id, brand_company_id, metadata").eq("workspace_id", workspace).eq("brand_company_id", brand).order("id"))
     ids = {p["name"]: p["id"] for p in known}
+    colours = {p["name"]: _listed((p.get("metadata") or {}).get("color")) for p in known}
     series = {name: tuple(tokens_slug(name).replace("_", "-").split("-")) for name in ids}
     moved_images: List[str] = []
     for product in products:
@@ -390,10 +418,10 @@ async def reattribute_site_photos(supabase: Any, document_id: str, *, apply: boo
                      .eq("product_id", product["id"]).eq("document_images.extraction_layer", "manufacturer_original").order("image_id"))
         for link in links:
             meta = link["document_images"].get("metadata") or {}
-            named = series_in_file_name(meta.get("source_url") or "", series)
+            named = series_photographed(meta.get("source_url") or "", series, colours)
             own = series.get(product["name"]) or ()
             # BONN-PELDANO on the Peldaño series is a step piece of Bonn: it names both, and stays.
-            on_own = _contains(re.split(r"[-_]+", tokens_slug(meta.get("source_url") or "")), own)
+            on_own = names_series(meta.get("source_url") or "", own)
             if not named or named == product["name"] or on_own or "excluded_from_products" in meta:
                 continue
             summary["moved"] += 1

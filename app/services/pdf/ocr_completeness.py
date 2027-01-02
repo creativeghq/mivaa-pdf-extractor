@@ -11,6 +11,9 @@ TRUNCATED = "truncated"
 
 MIN_LINES_FOR_RATIO = 6
 SUSPECT_RATIO = 0.88
+# With every printed number present, a header or note set on two lines explains a gap down to this.
+CONFIRMED_RATIO = 0.7
+MIN_NUMBERS_TO_CONFIRM = 5
 MISSING_NUMBERS_TRUNCATED = 0.05
 MISSING_NUMBERS_SUSPECT = 0.02
 MAX_ROWS_PER_BAND = 18
@@ -144,7 +147,8 @@ def assess_table(
         if visible_lines >= MIN_LINES_FOR_RATIO and rows:
             ratio = len(rows) / visible_lines
             result.line_ratio = ratio
-            if ratio < SUSPECT_RATIO:
+            confirmed = len(reference_numbers or ()) >= MIN_NUMBERS_TO_CONFIRM and not reference_numbers - numeric_tokens(text)
+            if ratio < (CONFIRMED_RATIO if confirmed else SUSPECT_RATIO):
                 weak.append("rows_vs_visible_lines")
 
     if reference_numbers:

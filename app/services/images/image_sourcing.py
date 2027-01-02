@@ -25,6 +25,7 @@ from PIL import Image
 
 from app.services.core.supabase_client import get_supabase_client
 from app.services.images import manufacturer_site as site
+from app.services.pdf.embedded_image_format import open_in_screen_colours
 from app.services.images.image_matching import (
     MatchScore, classical_cleanup, faces_in_crop, gallery_can_replace, is_patterned, match_score, pick_match,
     redundant_resized_copies, redundant_scale_renders, repair_is_faithful, within_upscale,
@@ -58,9 +59,7 @@ def _now() -> str:
 
 def _open(data: bytes) -> Optional[Image.Image]:
     try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
-        return img.convert("RGB")
+        return open_in_screen_colours(data)
     except Exception:
         return None
 

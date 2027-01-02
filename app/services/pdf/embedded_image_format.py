@@ -12,6 +12,19 @@ def screen_colour_jpeg(image_bytes):
     return pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(image_bytes)).tobytes("jpeg", jpg_quality=92)
 
 
+def open_in_screen_colours(image_bytes):
+    """Any downloaded image as RGB; a print-colour file goes through the same conversion as the PDF's."""
+    import io
+
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(image_bytes))
+    if img.mode == "CMYK":
+        img = Image.open(io.BytesIO(screen_colour_jpeg(image_bytes)))
+    img.load()
+    return img.convert("RGB")
+
+
 def to_readable_image(image_bytes, image_ext, decode_to_png, components=3):
     """Re-encode an embedded image Claude cannot open (JPEG 2000, JBIG2, ...) as PNG.
 
