@@ -152,7 +152,19 @@ async def _collect(db: Any, document: Dict[str, Any]) -> Dict[str, Any]:
         .is_("acknowledged_at", "null").neq("outcome", "corrected"), "id")
     return {"products": products, "layout": layout, "chunks": chunks, "tables": tables, "embedded": embedded, "images": images,
             "product_images": product_images, "snapshots": snapshots, "unsettled_images": await _unsettled_images(db, doc_id),
-            "unresolved_paths": unresolved, "open_corrections": open_corrections}
+            "unresolved_paths": unresolved, "open_corrections": open_corrections, "knowledge": await _knowledge(db, doc_id, names)}
+
+
+async def _knowledge(db: Any, doc_id: str, names: Dict[str, str]) -> Dict[str, Any]:
+    """Which products have no certificate, which articles still wait, and what the maker-documents step reported."""
+    certified: set = set()
+    for ids in _batches(list(names), ID_BATCH):
+        certified |= {r["product_id"] for r in await _paged(lambda: db.table("product_certificates").select("id, product_id").in_("product_id", ids), "id")}
+    drafts = _rows(await asyncio.to_thread(
+        db.table("kb_docs").select("title").eq("status", "draft").eq("metadata->>source_document_id", doc_id).limit(200).execute))
+    row = _rows(await asyncio.to_thread(db.table("documents").select("metadata").eq("id", doc_id).execute))
+    return {"products_without_certificate": [n for i, n in names.items() if i not in certified], "drafts": [d["title"] for d in drafts],
+            "maker_documents": ((row[0].get("metadata") or {}) if row else {}).get("maker_documents")}
 
 
 async def _unsettled_images(db: Any, doc_id: str) -> List[Dict[str, Any]]:
@@ -347,6 +359,7 @@ def build_audit(document: Dict[str, Any], collected: Dict[str, Any], pdf_bytes: 
         other_series=collected.get("other_series"),
         unsettled_images=collected.get("unsettled_images"),
         series_coverage=series_coverage(collected) if pdf_bytes else None,
+        knowledge=collected.get("knowledge") if phase != "pre_embed" else None,
         unresolved_paths=collected.get("unresolved_paths"),
         open_corrections=collected.get("open_corrections"),
     )

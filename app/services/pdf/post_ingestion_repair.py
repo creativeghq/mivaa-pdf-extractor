@@ -246,5 +246,7 @@ async def repair_document(document_id: str, supabase: Any, log: Optional[logging
         await step("label_links", relink_by_labels(supabase, document_id, pdf))
         from app.services.images.unlinked_images import settle_unlinked_images
         await step("unlinked_images", settle_unlinked_images(supabase, document_id, pdf, user_id=payer, job_id=job_id))
+    from app.services.knowledge.maker_documents import settle_maker_documents
+    await step("maker_documents", settle_maker_documents(supabase, document_id, pdf, job_id=job_id, user_id=payer))
     log.info(f"   Post-ingestion repair: {', '.join(f'{k}={v}' for k, v in out.items())[:600]}")
     return out

@@ -366,6 +366,22 @@ def series_coverage_findings(coverage: Sequence[Dict[str, Any]], findings: List[
         findings.append(Finding(FAIL, "series_pages_outside_range", f"{len(outside)} product(s) have pages printing their name beside a size outside their page range", len(outside), outside))
 
 
+def knowledge_findings(state: Dict[str, Any], findings: List[Finding], metrics: Dict[str, Any]) -> None:
+    """Certificates and guides: what the maker-documents step settled, and what still waits for a person."""
+    run = state.get("maker_documents") or {}
+    without, drafts = state.get("products_without_certificate") or [], state.get("drafts") or []
+    metrics.update({"products_without_certificate": len(without), "knowledge_drafts": len(drafts), "maker_site_documents": run.get("site") or "not_run"})
+    if without:
+        findings.append(Finding(WARN, "products_without_certificate", f"{len(without)} product(s) have no certificate (maker's site: {run.get('site') or 'not read'}); ask the maker for the ones it holds", len(without), without))
+    if drafts:
+        findings.append(Finding(WARN, "knowledge_not_published", f"{len(drafts)} catalogue article(s) did not pass the check and stay hidden from customers", len(drafts), drafts))
+    for key, code, text in (("expired", "certificate_expired", "certificate(s) on the maker's site have ended and were left out"),
+                            ("not_matched", "certificate_not_matched", "certificate(s) do not say which products they cover and were not linked"),
+                            ("failed", "maker_document_unread", "maker document(s) or page(s) could not be read")):
+        if run.get(key):
+            findings.append(Finding(WARN, code, f"{len(run[key])} {text}", len(run[key]), run[key]))
+
+
 def audit_document(
     *,
     source_kept: bool,
@@ -384,6 +400,7 @@ def audit_document(
     other_series: Optional[Sequence[Dict[str, Any]]] = None,
     unsettled_images: Optional[Sequence[Dict[str, Any]]] = None,
     series_coverage: Optional[Sequence[Dict[str, Any]]] = None,
+    knowledge: Optional[Dict[str, Any]] = None,
     unresolved_paths: Optional[Sequence[Dict[str, Any]]] = None,
     open_corrections: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> AuditResult:
@@ -409,6 +426,8 @@ def audit_document(
     product_content_findings(products, findings, metrics)
     product_fact_findings(products, findings, metrics)
     series_coverage_findings(series_coverage or [], findings, metrics)
+    if knowledge is not None:
+        knowledge_findings(knowledge, findings, metrics)
     if phase != "pre_embed":
         image_findings(product_images or {}, findings, metrics)
         image_integrity_findings(product_images or {}, other_series or [], findings, metrics)
