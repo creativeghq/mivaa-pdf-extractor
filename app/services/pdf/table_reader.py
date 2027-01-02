@@ -121,6 +121,12 @@ async def reread_flagged_tables(
             report["claude_failed"] += 1
             continue
         rows = rows_from_answer(answer)
+        if isinstance(answer, dict) and answer.get("rows") == [] and not ref:
+            # A picture with no printed number, and no table seen in it: the first reader made the table up.
+            meta.update({"html": "", "needs_review": False, "claude_reader": "not_a_table"})
+            el["text_content"] = ""
+            report["claude_adopted"] += 1
+            continue
         if not rows:
             meta["claude_reader"] = "failed: no_rows"
             report["claude_failed"] += 1

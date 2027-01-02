@@ -112,3 +112,10 @@ def test_a_complete_table_is_never_sent():
 def test_the_reply_shape_is_constrained_by_the_server():
     source = (_ROOT / "app/services/pdf/table_reader.py").read_text(encoding="utf-8")
     assert "call_with_schema(" in source and '"type": "json_schema"' in source
+
+
+def test_a_photo_the_first_reader_turned_into_a_table_is_emptied_not_kept():
+    _prompts()
+    el = _flagged(8)
+    _run(el, {"rows": [], "complete": True})
+    assert el["text_content"] == "" and el["metadata"]["claude_reader"] == "not_a_table" and not el["metadata"]["needs_review"]
