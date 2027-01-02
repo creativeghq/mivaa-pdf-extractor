@@ -109,3 +109,8 @@ def test_a_photo_stored_on_its_side_has_the_same_resolution_as_one_stored_uprigh
     found = geo._embedded_images(page, page.rect)
     assert [round(e["dpi"]) for e in found] == [144]
     assert geo.assess_source_quality(found[0]["rect"], found[0]["dpi"])["verdict"] == "ok"
+
+
+@pytest.mark.parametrize("size, verdict", [((317, 1417), "ok"), ((171, 173), "low_res"), ((71, 2400), "low_res"), ((399, 399), "low_res"), ((400, 400), "ok")])
+def test_a_narrow_plank_photo_counts_by_its_pixels_not_its_short_side(size, verdict):
+    assert geo.assess_source_quality(pymupdf.Rect(0, 0, *size), 72)["verdict"] == verdict

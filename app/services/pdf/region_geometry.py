@@ -15,7 +15,8 @@ PHOTO_REGION_TYPES = ("IMAGE", "FIGURE")
 # A placed photo this large that no layout region touches is cropped on its own: the layout
 # model does not box a full-bleed photo, and the page's only other capture is a whole-spread render.
 UNBOXED_PHOTO_MIN_PAGE_SHARE = 0.15
-# Below this many REAL source pixels on the short side, a photo is too weak to show or embed as-is.
+# A photo with fewer REAL source pixels than a square of this side is too weak to show or embed as-is.
+# Narrow photos count by area, down to half this side: a 20x120 plank at 317x1417 is a sharp picture.
 LOW_RES_MIN_SOURCE_PX = int(os.getenv("IMAGE_LOW_RES_MIN_SOURCE_PX", "400"))
 
 
@@ -27,7 +28,7 @@ def assess_source_quality(region_pdf: "pymupdf.Rect", native_dpi: Optional[float
     if not native_dpi:
         return {"verdict": "vector", "native_dpi": None, "native_px": None}
     px = [round(region_pdf.width * native_dpi / 72), round(region_pdf.height * native_dpi / 72)]
-    low = min(px) < LOW_RES_MIN_SOURCE_PX
+    low = min(px) < LOW_RES_MIN_SOURCE_PX / 2 or px[0] * px[1] < LOW_RES_MIN_SOURCE_PX ** 2
     out: Dict[str, Any] = {"verdict": "low_res" if low else "ok", "native_dpi": round(native_dpi, 1), "native_px": px}
     if low:
         out["sourcing"] = "pending"
